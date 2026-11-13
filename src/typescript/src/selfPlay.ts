@@ -7,13 +7,14 @@
 //        [--entropy 0] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
 // --from as rlTrain (founder:ID is a name of public/live-founders.json). The league holds main (trained), the history snapshots and the --founders
 // (default all) and --evolved creatures as frozen members; --evolved reads the groups of a saveCreatures.ts output (the first --evolved-per of each realm).
-// --single is control C: one main body per world learns, the other main bodies play the round's frozen theta.
+// --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
+// as a second group whose samples are dropped, so the world, its end and the payoff rows are those of the shared run.
 // --crowd and --seconds override the drawn world's body count and episode length (tests, probes). --rounds is the target total over all chunks.
 // --state FILE resumes from FILE when it exists and saves there at the end (Ppo, league, rng, counters) and every 25 rounds; it refuses to resume
 // when the other settings differ. --ckpt 300,900 --ckpt-dir DIR writes DIR/<n>.json (a learner file for t11Bench) the first round the run's cumulative
 // CPU seconds per thread reach n and stops after the last one. --chunk SECONDS stops this invocation after that many wall seconds of rounds.
 // --log appends one JSON line per round: updates, samples, main life (mean seconds and share of the episode), food, poison, kills and poison per minute, regimes, opponents, forgetting, cycling.
-// Worlds are a function of the seed and the world counter, so a run is deterministic and a resumed run equals an uninterrupted one.
+// World seeds are a function of --seed and the world counter (below HELD_BASE), so a run is deterministic and a resumed run equals an uninterrupted one.
 
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -208,6 +209,10 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
     rng.state = saved.rng;
     worldCounter = saved.worldCounter;
     round = saved.round;
+    if (o.log && existsSync(o.log)) { // a crash after the log line but before the state save would repeat those rounds
+      const keep = readFileSync(o.log, "utf8").split("\n").filter((l) => l && (JSON.parse(l) as { round: number }).round <= round);
+      writeFileSync(o.log, keep.map((l) => l + "\n").join(""));
+    }
     cpu = saved.cpu;
   }
   const save = (): void => {
@@ -236,7 +241,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
     const jobs: CrowdJob[] = [];
     const meta: { regime: Regime; names: string[]; seconds: number }[] = [];
     for (let i = 0; i < o.worlds; i++) {
-      const seed = 1 + worldCounter++;
+      const seed = 1 + ((deriveSeed(o.seed, worldCounter++) >>> 0) % (HELD_BASE - 1));
       if (seed >= HELD_BASE) throw new Error("world seeds ran into the held-out range");
       const regime = o.regimes[Math.min(o.regimes.length - 1, Math.floor(rng.next() * o.regimes.length))]!;
       const w = draw(regime, seed);
@@ -247,7 +252,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       const { main, counts } = splitBodies(crowd, lw.selfShare, lw.opponents);
       const mainLearner = memberById(live, "main")!.learner!;
       const groups: GroupSpec[] = o.single
-        ? [{ name: "main", count: 1, policy: 0, learner: mainLearner }, ...(main > 1 ? [{ name: "main", count: main - 1, policy: null, learner: { plan: mainLearner.plan, genome: policy.theta } }] : [])]
+        ? [{ name: "main", count: 1, policy: 0, learner: mainLearner }, ...(main > 1 ? [{ name: "main", count: main - 1, policy: 0, learner: mainLearner }] : [])]
         : [{ name: "main", count: main, policy: 0, learner: mainLearner }];
       counts.forEach((n, i) => groups.push({ name: lw.opponents[i]!, count: n, policy: null, learner: memberById(live, lw.opponents[i]!)!.learner! }));
       placeGroups(d, groups.map((g) => g.count)); // fails early on a bad split
@@ -263,9 +268,10 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
     results.forEach((r, i) => {
       const m = meta[i]!;
       regimes[m.regime] = (regimes[m.regime] ?? 0) + 1;
-      rollouts.push(...r.rollouts[0]!);
+      const kept = r.rollouts[0]!.filter((b) => !o.single || b.group === 0); // --single: only the first body learns
+      rollouts.push(...kept);
       const rows: BodyRow[] = [];
-      const learning = new Set(r.rollouts[0]!.map((b) => b.id));
+      const learning = new Set(kept.map((b) => b.id));
       for (const b of r.outcomes) {
         const name = m.names[b.group]!;
         rows.push({ member: name, life: b.life });
