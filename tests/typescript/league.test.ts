@@ -4,7 +4,7 @@ import {
 } from "../../src/typescript/src/sim/rl/league.ts";
 import type { Learner } from "../../src/typescript/src/sim/rl/env.ts";
 
-const learner = (v: number): Learner => ({ plan: { hiddenLayers: [4] } as unknown as Learner["plan"], genome: new Float32Array([v, v + 1, v + 2]) });
+const learner = (v: number): Learner => ({ plan: { rayCount: 3, raySpread: 1, rayLength: 100, hiddenLayers: [4], memoryShort: 0, memoryLong: 0 }, genome: new Float32Array([v, v + 1, v + 2]) });
 const lcg = (seed: number) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 
 function build(cfg = {}): League {
@@ -82,9 +82,15 @@ describe("snapshots", () => {
     expect(historyIds(l)).toEqual(["h10", "h20", "h40", "h50"]);
     expect(pairW(l, "main", "h30")).toBeNull();
   });
-  it("throws without a main learner", () => {
+  it("throws without a learner, before touching state", () => {
     const l = createLeague({ snapshotEvery: 1 });
-    expect(() => recordUpdates(l, "main", 1, undefined as unknown as Learner)).toThrow();
+    expect(() => recordUpdates(l, "main", 1, undefined as unknown as Learner)).toThrow(/needs a learner/);
+    expect(l.mainUpdates).toBe(0);
+  });
+  it("rejects a count that is not a positive integer", () => {
+    const l = build();
+    for (const c of [NaN, 0, -1, 1.5, Infinity]) expect(() => recordUpdates(l, "main", c, learner(1))).toThrow(/positive integer/);
+    expect(l.mainUpdates).toBe(0);
   });
 });
 
@@ -194,7 +200,15 @@ describe("save and load", () => {
       ["negative counter", (s) => { s.mainUpdates = -1; }],
       ["config share", (s) => { s.config.pfspShare = 0.9; s.config.uniformHistoryShare = 0.9; }],
       ["config missing", (s) => { delete s.config.snapshotEvery; }],
-      ["history above cap", (s) => { s.config.historyCap = 3; s.config.keepOldest = 1; for (let i = 0; i < 4; i++) s.members.push({ ...s.members[2], id: `h${i}`, role: "history" }); }],
+      ["history above cap", (s) => { s.config.historyCap = 3; s.config.keepOldest = 1; for (let i = 0; i < 4; i++) s.members.push({ ...s.members[2], id: `h${i}`, born: i, role: "history" }); s.mainUpdates = 10; }],
+      ["exploiter with other id", (s) => { s.members[1].id = "x"; }],
+      ["founder named main", (s) => { s.members[2].id = "main"; }],
+      ["history id not h<born>", (s) => { Object.assign(s.members[2], { role: "history", id: "h5", born: 6 }); s.mainUpdates = 10; }],
+      ["history born after mainUpdates", (s) => { Object.assign(s.members[2], { role: "history", id: "h50", born: 50 }); }],
+      ["plan out of range", (s) => { s.members[2].plan.rayCount = 99; }],
+      ["hiddenLayers not integers", (s) => { s.members[2].plan.hiddenLayers = [2.5]; }],
+      ["hiddenLayers too wide", (s) => { s.members[2].plan.hiddenLayers = [64]; }],
+      ["too many floats in total", (s) => { for (const m of s.members.slice(0, 5)) { m.genome = new Array(900_000).fill(0); } }],
     ];
     expect(() => loadLeague(null)).toThrow(/league state/);
     for (const [name, mut] of cases.slice(1)) {
@@ -203,5 +217,35 @@ describe("save and load", () => {
       expect(() => loadLeague(s), name).toThrow(/league state/);
     }
     expect(() => loadLeague(good())).not.toThrow();
+  });
+  it("checks genome length against the engine when given the count", () => {
+    const s = JSON.parse(JSON.stringify(saveLeague(build())));
+    expect(() => loadLeague(s, () => 3)).not.toThrow();
+    expect(() => loadLeague(s, () => 4)).toThrow(/needs 4/);
+  });
+  it("refuses to save a non-finite genome", () => {
+    const l = build();
+    (memberById(l, "f1")?.learner as Learner).genome[1] = NaN;
+    expect(() => saveLeague(l)).toThrow(/non-finite/);
+  });
+});
+
+describe("empty pools", () => {
+  it("returns null with nobody to draw and drops the group", () => {
+    const l = createLeague();
+    expect(drawOpponent(l, lcg(1))).toBeNull();
+    setTrained(l, "exploiter", learner(1));
+    const r = lcg(2);
+    for (let i = 0; i < 50; i++) expect(drawWorld(l, r).opponents).not.toContain("main");
+  });
+  it("without founders or evolved the uniform branch falls back to PFSP, not to history only", () => {
+    const l = createLeague({ snapshotEvery: 1, historyCap: 3, keepOldest: 1, pfspShare: 0, uniformHistoryShare: 0 });
+    setTrained(l, "main", learner(0));
+    setTrained(l, "exploiter", learner(1));
+    recordUpdates(l, "main", 1, learner(0));
+    const r = lcg(9);
+    const seen = new Set<string | null>();
+    for (let i = 0; i < 200; i++) seen.add(drawOpponent(l, r));
+    expect(seen).toEqual(new Set(["h1", "exploiter"]));
   });
 });

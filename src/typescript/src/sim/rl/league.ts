@@ -1,6 +1,8 @@
 // T11 league: members, frozen main snapshots, payoff EMA, PFSP opponent draw, exploiter reset, diagnostics, save/load.
 // Pure: no I/O, no engine calls. Randomness comes only from the rng argument, so draws are deterministic.
 import type { Learner } from "./env.ts";
+import type { BodyPlan } from "../sensors.ts";
+import { checkPlan } from "./validate.ts";
 
 export type Role = "main" | "exploiter" | "history" | "founder" | "evolved";
 export type Rng = () => number; // uniform in [0, 1)
@@ -75,6 +77,7 @@ export interface WorldDraw {
 const key = (a: string, b: string): string => `${a}\u0000${b}`;
 const MAX_GENOME = 1_000_000;
 const MAX_MEMBERS = 64;
+const MAX_TOTAL_FLOATS = 4_000_000; // across all members on load
 
 export function cloneLearner(l: Learner): Learner {
   return { plan: structuredClone(l.plan) as Learner["plan"], genome: new Float32Array(l.genome) };
@@ -153,6 +156,8 @@ export interface UpdateEvents {
 
 // Counts `count` updates of the main or the exploiter. `learner` is the trained policy after those updates.
 export function recordUpdates(l: League, who: "main" | "exploiter", count: number, learner: Learner): UpdateEvents {
+  if (!Number.isInteger(count) || count < 1) throw new Error(`league: count must be a positive integer, got ${count}`);
+  if (!learner || !(learner.genome instanceof Float32Array)) throw new Error("league: recordUpdates needs a learner");
   const ev: UpdateEvents = { snapshot: null, dropped: null, exploiterReset: null };
   setTrained(l, who, learner);
   if (who === "main") {
@@ -175,8 +180,7 @@ export function recordUpdates(l: League, who: "main" | "exploiter", count: numbe
 }
 
 function snapshot(l: League): { id: string; dropped: string | null } {
-  const main = memberById(l, "main") as Member;
-  if (!main.learner) throw new Error("league: main has no learner to snapshot");
+  const main = memberById(l, "main") as Member & { learner: Learner }; // recordUpdates has just set it
   let dropped: string | null = null;
   const hist = byRole(l, "history");
   if (hist.length >= l.config.historyCap) {
@@ -201,7 +205,7 @@ function forget(l: League, id: string): void {
   for (const k of [...l.payoff.keys()]) if (k.startsWith(`${id}\u0000`) || k.endsWith(`\u0000${id}`)) l.payoff.delete(k);
 }
 
-// The exploiter restarts from the newest main snapshot (the current main before the first one) with a fresh record against main.
+// The exploiter restarts from the newest main snapshot (the current main before the first one). It is a new policy, so its whole payoff record is dropped.
 export function resetExploiter(l: League): void {
   const hist = byRole(l, "history");
   const from = hist.length ? hist.reduce((a, b) => (b.born > a.born ? b : a)) : (memberById(l, "main") as Member);
@@ -235,19 +239,18 @@ function pickWeighted(ids: readonly string[], weights: readonly number[], rng: R
 }
 
 // One opponent group for a main world: 0.6 PFSP over history, founders, evolved (and the exploiter at weight 1), 0.2 uniform history, 0.2 uniform founders and evolved.
-export function drawOpponent(l: League, rng: Rng): string {
+export function drawOpponent(l: League, rng: Rng): string | null {
   const c = l.config;
   const hist = historyIds(l);
   const fixed = l.members.filter((m) => m.role === "founder" || m.role === "evolved").map((m) => m.id);
   const x = memberById(l, "exploiter")?.learner ? ["exploiter"] : [];
   const pool = [...hist, ...fixed, ...x];
-  if (pool.length === 0) return "main";
+  if (pool.length === 0) return null;
   const u = rng();
-  if (u < c.pfspShare) {
-    return pickWeighted(pool, pool.map((id) => (id === "exploiter" ? 1 : pfspWeight(l, id))), rng);
-  }
-  if (u < c.pfspShare + c.uniformHistoryShare && hist.length) return pick(hist, rng);
-  return pick(fixed.length ? fixed : pool, rng);
+  const uniformHistory = u >= c.pfspShare && u < c.pfspShare + c.uniformHistoryShare && hist.length > 0;
+  if (uniformHistory) return pick(hist, rng);
+  if (u >= c.pfspShare && fixed.length) return pick(fixed, rng);
+  return pickWeighted(pool, pool.map((id) => (id === "exploiter" ? 1 : pfspWeight(l, id))), rng); // also the fallback when there are no founders or evolved
 }
 
 export function drawWorld(l: League, rng: Rng): WorldDraw {
@@ -256,7 +259,10 @@ export function drawWorld(l: League, rng: Rng): WorldDraw {
   const selfShare = c.selfShareMin + (c.selfShareMax - c.selfShareMin) * rng();
   const groups = 1 + Math.min(c.maxGroups - 1, Math.floor(rng() * c.maxGroups));
   const opponents: string[] = [];
-  for (let i = 0; i < groups; i++) opponents.push(drawOpponent(l, rng));
+  for (let i = 0; i < groups; i++) {
+    const o = drawOpponent(l, rng);
+    if (o !== null) opponents.push(o);
+  }
   return { kind: "main", opponents, selfShare };
 }
 
@@ -335,6 +341,9 @@ export interface LeagueState {
 }
 
 export function saveLeague(l: League): LeagueState {
+  for (const m of l.members) {
+    if (m.learner && !m.learner.genome.every(Number.isFinite)) throw new Error(`league: ${m.id} has a non-finite genome, refusing to save`);
+  }
   const order = new Map(l.members.map((m, i) => [m.id, i]));
   const payoff: LeagueState["payoff"] = [];
   for (const [k, v] of l.payoff) {
@@ -380,7 +389,8 @@ function configError(c: LeagueConfig): string | null {
 }
 
 // Validates untrusted JSON and rebuilds the league. Throws an Error naming the first problem.
-export function loadLeague(raw: unknown): League {
+// genomeLength, when given, is the parameter count the engine expects for a plan; leave it out to check only the plan's ranges.
+export function loadLeague(raw: unknown, genomeLength?: (plan: BodyPlan) => number): League {
   const bad = (m: string): never => {
     throw new Error(`league state: ${m}`);
   };
@@ -399,6 +409,7 @@ export function loadLeague(raw: unknown): League {
   if (!Array.isArray(raw.members) || raw.members.length > MAX_MEMBERS) return bad("members missing or too many");
   const members: Member[] = [];
   const seen = new Set<string>();
+  let floats = 0;
   for (const m of raw.members as unknown[]) {
     if (!isObj(m)) return bad("member not an object");
     const { id, role, born, plan, genome } = m;
@@ -407,12 +418,18 @@ export function loadLeague(raw: unknown): League {
     seen.add(id);
     if (!ROLES.includes(role as Role)) return bad(`bad role of ${id}`);
     if (!isCount(born)) return bad(`bad born of ${id}`);
+    if ((role === "main") !== (id === "main") || (role === "exploiter") !== (id === "exploiter")) return bad(`id ${id} does not match role ${String(role)}`);
+    if (role === "history" && (id !== `h${born}` || born > (raw.mainUpdates as number))) return bad(`history member ${id} must be h<born> with born <= mainUpdates`);
     let learner: Learner | null = null;
     if (genome !== null || plan !== null) {
       if (!Array.isArray(genome) || genome.length === 0 || genome.length > MAX_GENOME) return bad(`bad genome of ${id}`);
       if (!genome.every((x) => typeof x === "number" && Number.isFinite(x))) return bad(`non-finite genome of ${id}`);
-      if (!isObj(plan) || !Array.isArray((plan as Record<string, unknown>).hiddenLayers)) return bad(`bad plan of ${id}`);
-      learner = { plan: structuredClone(plan) as Learner["plan"], genome: Float32Array.from(genome as number[]) };
+      const checked = checkPlan(plan);
+      if (typeof checked === "string") return bad(`bad plan of ${id}: ${checked}`);
+      if (genomeLength && genome.length !== genomeLength(checked)) return bad(`genome of ${id} has ${genome.length} weights, plan needs ${genomeLength(checked)}`);
+      floats += genome.length;
+      if (floats > MAX_TOTAL_FLOATS) return bad("too many genome values in total");
+      learner = { plan: checked, genome: Float32Array.from(genome as number[]) };
     } else if (role !== "main" && role !== "exploiter") return bad(`${id} needs a learner`);
     members.push({ id, role: role as Role, born, learner });
   }
