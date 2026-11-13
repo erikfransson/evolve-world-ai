@@ -63,24 +63,27 @@ interface Spec {
   startShare: number; // share of the food supply that is on the ground at the start
   poisonPerFood: [number, number];
   mode: PlacementMode;
+  ramShare?: number;
   extra?: (p: EcoPatch, rng: ReturnType<typeof createRng>, d: { seconds: number }) => void;
   hub?: [number, number]; // patch radius as a share of the short side
   raid?: [number, number]; // raiders cluster size
 }
 
-const SEASON_MEAN = 0.7; // mean regrowth factor over a year with winterFood 0.4: (1 + 0.4) / 2
+// Mean of ecoConfig seasonFactor over one full year with winterFood 0.4: (1 + 0.4) / 2 (a test integrates the engine curve).
+// The engine starts every world at mid-summer (t = 0, winterness 0) and has no phase offset, so season worlds cannot start in late summer.
+const SEASON_MEAN = 0.7;
 
 const SPECS: Record<Regime, Spec> = {
   plains: { crowd: [16, 30], seconds: [120, 150], area: [60_000, 100_000], rho: [1.0, 1.6], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread" },
   hub: { crowd: [20, 40], seconds: [150, 150], area: [60_000, 100_000], rho: [1.0, 1.6], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "edges", hub: [0.15, 0.25] },
   raid: { crowd: [20, 36], seconds: [150, 180], area: [60_000, 100_000], rho: [1.4, 2.0], startShare: 0.6, poisonPerFood: [1, 2], mode: "raid", raid: [6, 12] },
-  famine: { crowd: [12, 24], seconds: [150, 180], area: [120_000, 200_000], rho: [1.25, 1.75], startShare: 0.8, poisonPerFood: [0.1, 0.3], mode: "spread" },
+  famine: { crowd: [12, 24], seconds: [150, 180], area: [120_000, 200_000], rho: [1.25, 1.75], startShare: 0.8 /* gate: at rho 0.75-1.05 founders died 94% in famine, at 1.1-1.5 72%, here 52-60%; the scarcity is the wide world */, poisonPerFood: [0.1, 0.3], mode: "spread" },
   blight: { crowd: [16, 30], seconds: [120, 150], area: [60_000, 100_000], rho: [1.6, 2.2], startShare: 0.6, poisonPerFood: [2, 2.5], mode: "spread" },
   mire: { crowd: [16, 30], seconds: [150, 150], area: [60_000, 100_000], rho: [1.2, 1.5], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread",
     extra: (p, rng) => { p.world.slowDensity = rng.range(0.25, MAP_DENSITY_MAX.slowDensity); } },
   season: { crowd: [16, 30], seconds: [180, 180], area: [60_000, 100_000], rho: [1.2, 1.8], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread",
-    extra: (p, _r, d) => { Object.assign(p.eco, { seasons: true, yearMinutes: d.seconds / 60, winterFood: 0.4 }); } },
-  brawl: { crowd: [10, 20], seconds: [120, 120], area: [30_000, 50_000], rho: [1.25, 1.75], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread" },
+    extra: (p, _r, d) => { p.eco.seasons = true; p.eco.yearMinutes = d.seconds / 60; p.eco.winterFood = 0.4; } },
+  brawl: { crowd: [10, 20], seconds: [120, 120], area: [30_000, 50_000], rho: [1.25, 1.75], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread", ramShare: 0.5 },
 };
 
 export const SPEC_OF = (r: Regime): Readonly<Spec> => SPECS[r];
@@ -105,9 +108,10 @@ export function draw(regime: Regime, seed: number): WorldDraw {
   const per = itemsPerDensity({ world: { width: size[0], height: size[1] } as EcoConfig["world"] });
   const patch: EcoPatch = {
     world: { width: size[0], height: size[1], foodDensity: food / per, poisonDensity: poison / per, foodEnergy: LIVE_RULES.world.foodEnergy, poisonDamage: LIVE_RULES.world.poisonDamage },
-    eco: { maxPopulation: crowd, foodRegrow: regrow / per, foodMaxDensity: food / per, poisonRegrow: 0, poisonMaxDensity: poison / per, collisionDamage: LIVE_RULES.eco.collisionDamage, killEnergy: LIVE_RULES.eco.killEnergy, thinkEvery: LIVE_RULES.eco.thinkEvery, ...(regime === "brawl" ? { ramShare: 0.5 } : {}) },
+    eco: { maxPopulation: crowd, foodRegrow: regrow / per, foodMaxDensity: food / per, poisonRegrow: 0, poisonMaxDensity: poison / per, collisionDamage: LIVE_RULES.eco.collisionDamage, killEnergy: LIVE_RULES.eco.killEnergy, thinkEvery: LIVE_RULES.eco.thinkEvery },
     creature: { rayCost: LIVE_RULES.creature.rayCost, neuronCost: LIVE_RULES.creature.neuronCost },
   };
+  if (s.ramShare !== undefined) patch.eco.ramShare = s.ramShare;
   s.extra?.(patch, rng, { seconds });
   let items: ItemSpot[] | null = null;
   if (s.hub) {
