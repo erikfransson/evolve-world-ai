@@ -33,7 +33,7 @@ describe("PFSP", () => {
     recordWorld(l, [{ member: "main", life: 1 }, { member: "f2", life: 5 }]);
     const rng = lcg(1);
     const n: Record<string, number> = {};
-    for (let i = 0; i < 4000; i++) { const o = drawOpponent(l, rng); n[o] = (n[o] ?? 0) + 1; }
+    for (let i = 0; i < 4000; i++) { const o = drawOpponent(l, rng) ?? "none"; n[o] = (n[o] ?? 0) + 1; }
     expect((n.f2 ?? 0)).toBeGreaterThan(5 * (n.f1 ?? 1));
   });
 });
