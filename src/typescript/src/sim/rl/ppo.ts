@@ -36,7 +36,14 @@ export interface PpoOptions {
   poisonPenalty?: number; // training-only reward taken per poison item the learner eats, not in reported scores (1 by default; 0: poison costs only the energy and the future food)
   logStdMin?: number; // floor of the learned log-std (-1 by default: the policy keeps exploring); never below LOG_STD_RANGE[0]
   diag?: boolean; // fill Ppo.lastDiag after every update (no effect on the training)
+  sampleCap?: number; // most samples one update trains on, drawn evenly at random (deterministic per iteration) from the batch; 0 or unset: all
+  returnNorm?: boolean; // the critic learns running-normalised returns (PopArt: its outputs stay in return units, so rollouts are unchanged); off by default
 }
+
+// gamma per tick for a horizon of about 3 300 ticks (110 s at 30 Hz), long enough to see starvation: PpoOptions.gamma = LONG_HORIZON_GAMMA.
+export const LONG_HORIZON_GAMMA = 0.9997;
+const RETURN_NORM_COUNT_CAP = 1e5; // samples the running return statistics average over, so they follow a drifting scale
+
 
 // What one update looked like, for finding out why learning stalls (PpoOptions.diag).
 export interface PpoDiag {
@@ -475,6 +482,23 @@ export interface Rollout {
   reward: number;
 }
 
+// GAE over the first n steps of one body's trajectory. g is the discount per decision step (gamma ** repeat).
+// lastValue is the value after the last step: 0 when the body died (terminal), the critic's value of the state after it when the episode was only cut off
+// (a survivor at the time cap), so a survivor is not scored as if it had died.
+export function computeGae(rewards: ArrayLike<number>, values: ArrayLike<number>, n: number, g: number, lambda: number, lastValue: number): { adv: Float64Array; ret: Float64Array } {
+  const adv = new Float64Array(n);
+  const ret = new Float64Array(n);
+  let next = lastValue;
+  let gae = 0;
+  for (let k = n - 1; k >= 0; k--) {
+    gae = rewards[k]! + g * next - values[k]! + g * lambda * gae;
+    next = values[k]!;
+    adv[k] = gae;
+    ret[k] = gae + values[k]!;
+  }
+  return { adv, ret };
+}
+
 // Plays one episode with the stochastic policy and turns it into samples with GAE advantages.
 export function playRollout(env: EnvSpec, plan: Learner["plan"], task: RolloutTask, pool: readonly PoolEntry[] | null, library: Library): Rollout {
   const { theta, critic, logStd, repeat } = task;
@@ -553,17 +577,7 @@ export function playRollout(env: EnvSpec, plan: Learner["plan"], task: RolloutTa
   // GAE, the episode ending at its last sample (time is in the critic's input, so the horizon is part of the state).
   const values = new Float64Array(n);
   for (let k = 0; k < n; k++) values[k] = criticNet.forward(critic, obs, k * stride)[0]!;
-  const g = task.gamma ** repeat;
-  const adv = new Float64Array(n);
-  const ret = new Float64Array(n);
-  let next = 0;
-  let gae = 0;
-  for (let k = n - 1; k >= 0; k--) {
-    gae = rewards[k]! + g * next - values[k]! + g * task.lambda * gae;
-    next = values[k]!;
-    adv[k] = gae;
-    ret[k] = gae + values[k]!;
-  }
+  const { adv, ret } = computeGae(rewards, values, n, task.gamma ** repeat, task.lambda, 0);
   // Exact-size copies, so a helper hands over buffers with no slack.
   return { obs: obs.slice(0, n * stride), z: z.slice(0, n * ACTIONS), logp: logp.slice(0, n), adv, ret, reward: result.reward };
 }
@@ -586,6 +600,7 @@ export interface PpoState {
   iter: number;
   episodesPlayed: number;
   envOffset: number;
+  returnNorm?: { mean: number; variance: number; count: number }; // only with options.returnNorm
 }
 
 export class Ppo {
@@ -600,6 +615,8 @@ export class Ppo {
   iter = 0;
   episodesPlayed = 0;
   private readonly critic: Float32Array; // Float32 like the genome, so the Mlp loops see one array type
+  private readonly criticN: Float32Array | null; // with returnNorm: the trained copy, whose output is the normalised return; `critic` is derived from it
+  private rn = { mean: 0, variance: 1, count: 0 }; // running return statistics (returnNorm)
   private readonly policyNet: Mlp;
   private readonly criticNet: Mlp;
   private readonly policyNet2: Mlp; // second nets for the pairs of samples
@@ -627,6 +644,7 @@ export class Ppo {
     this.rng = createRng(deriveSeed(seed, 0x9905));
     const criticSizes = [sizes[0]! + 1, this.options.criticHidden, 1];
     this.critic = randomGenome(criticSizes, this.rng);
+    this.criticN = this.options.returnNorm ? Float32Array.from(this.critic) : null;
     this.policyNet = new Mlp(sizes, ACTIONS);
     this.criticNet = new Mlp(criticSizes);
     this.policyNet2 = new Mlp(sizes, ACTIONS);
@@ -634,6 +652,7 @@ export class Ppo {
     this.policyAdam = new Adam(this.theta.length, this.options.lr);
     this.stdAdam = new Adam(ACTIONS, this.options.lr);
     this.criticAdam = new Adam(this.critic.length, this.options.criticLr);
+    if (this.options.sampleCap !== undefined && !(Number.isInteger(this.options.sampleCap) && this.options.sampleCap >= 0)) throw new Error("sampleCap must be a non-negative integer");
   }
 
   // Everything an update changes, so a run can stop and carry on later with identical results (opt-in, JSON safe).
@@ -642,6 +661,7 @@ export class Ppo {
       theta: Array.from(this.theta), critic: Array.from(this.critic), logStd: Array.from(this.logStd),
       policyAdam: this.policyAdam.save(), stdAdam: this.stdAdam.save(), criticAdam: this.criticAdam.save(),
       rng: this.rng.state, iter: this.iter, episodesPlayed: this.episodesPlayed, envOffset: this.envOffset,
+      ...(this.criticN ? { returnNorm: { ...this.rn } } : {}),
     };
   }
 
@@ -661,6 +681,15 @@ export class Ppo {
     this.iter = s.iter;
     this.episodesPlayed = s.episodesPlayed;
     this.envOffset = s.envOffset;
+    if (this.criticN && s.returnNorm) {
+      assertFinite("PPO return statistics", [s.returnNorm.mean, s.returnNorm.variance, s.returnNorm.count]);
+      this.rn = { ...s.returnNorm };
+      this.criticN.set(this.critic);
+      this.rescaleOutput(this.criticN, -this.rn.mean, 1, 0, Math.sqrt(this.rn.variance) || 1); // raw outputs -> normalised
+    } else if (this.criticN) {
+      this.rn = { mean: 0, variance: 1, count: 0 };
+      this.criticN.set(this.critic);
+    }
   }
 
   // Holds each sample for n ticks from the next update on (a schedule, e.g. 3 to explore from a fresh design, then 1).
@@ -709,6 +738,28 @@ export class Ppo {
     }));
   }
 
+  // One update on samples collected elsewhere (e.g. one Rollout per body of a crowd world, played with this policy's theta, critic and logStd).
+  // Each Rollout holds n samples: obs (n x (brain input + time left)), z (n x 2 pre-tanh actions), logp (behaviour log-prob), adv (GAE, raw) and ret (adv + value);
+  // reward is the body's episode reward, only reported. The update normalises advantages over the whole batch (after sampleCap), as step() does.
+  learn(samples: readonly Rollout[]): PpoStep {
+    if (samples.length === 0) throw new Error("learn needs at least one rollout");
+    const stride = this.policyNet.sizes[0]! + 1;
+    let total = 0;
+    for (const r of samples) {
+      const n = r.logp.length;
+      if (r.obs.length !== n * stride || r.z.length !== n * ACTIONS || r.adv.length !== n || r.ret.length !== n) throw new Error("rollout arrays do not fit the policy");
+      assertFinite("rollout", [r.reward]);
+      assertFinite("rollout logp", r.logp);
+      assertFinite("rollout adv", r.adv);
+      assertFinite("rollout ret", r.ret);
+      assertFinite("rollout z", r.z);
+      assertFinite("rollout obs", r.obs);
+      total += n;
+    }
+    if (total === 0) throw new Error("learn needs at least one sample");
+    return this.finish(samples);
+  }
+
   // Joins the episodes into one batch with normalised advantages, then updates.
   private finish(rollouts: readonly Rollout[]): PpoStep {
     let train = 0;
@@ -720,7 +771,7 @@ export class Ppo {
       n += r.logp.length;
     }
     const stride = this.policyNet.sizes[0]! + 1;
-    const batch: Batch = { obs: new Float32Array(n * stride), stride, z: new Float64Array(n * ACTIONS), logp: new Float64Array(n), adv: new Float64Array(n), ret: new Float64Array(n), n };
+    let batch: Batch = { obs: new Float32Array(n * stride), stride, z: new Float64Array(n * ACTIONS), logp: new Float64Array(n), adv: new Float64Array(n), ret: new Float64Array(n), n };
     let at = 0;
     for (const r of rollouts) {
       batch.obs.set(r.obs, at * stride);
@@ -731,6 +782,9 @@ export class Ppo {
       at += r.logp.length;
     }
     this.episodesPlayed += rollouts.length;
+    const cap = this.options.sampleCap ?? 0;
+    if (cap > 0 && n > cap) batch = this.subsample(batch, cap);
+    n = batch.n;
     let mean = 0;
     for (let i = 0; i < n; i++) mean += batch.adv[i]!;
     mean /= n;
@@ -742,6 +796,56 @@ export class Ppo {
     this.update(batch);
     this.iter++;
     return { iter: this.iter, train, best, std: Array.from(this.logStd, Math.exp) };
+  }
+
+  // `cap` samples of the batch in their original order: a partial Fisher-Yates draw from a generator seeded by the iteration, so the same batch gives the same subsample.
+  private subsample(b: Batch, cap: number): Batch {
+    const rng = createRng(deriveSeed(this.iter, 0xca9));
+    const idx = Int32Array.from({ length: b.n }, (_, i) => i);
+    for (let k = 0; k < cap; k++) {
+      const j = k + rng.int(b.n - k);
+      const t = idx[k]!;
+      idx[k] = idx[j]!;
+      idx[j] = t;
+    }
+    const keep = idx.subarray(0, cap).sort();
+    const out: Batch = { obs: new Float32Array(cap * b.stride), stride: b.stride, z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), adv: new Float64Array(cap), ret: new Float64Array(cap), n: cap };
+    for (let k = 0; k < cap; k++) {
+      const i = keep[k]!;
+      out.obs.set(b.obs.subarray(i * b.stride, (i + 1) * b.stride), k * b.stride);
+      out.z.set(b.z.subarray(i * ACTIONS, (i + 1) * ACTIONS), k * ACTIONS);
+      out.logp[k] = b.logp[i]!;
+      out.adv[k] = b.adv[i]!;
+      out.ret[k] = b.ret[i]!;
+    }
+    return out;
+  }
+
+  // Maps the critic's output layer (last weights row and bias) from output scale (m0, s0) to (m1, s1): out' = (out * s0 + m0 - m1) / s1.
+  private rescaleOutput(p: Float32Array, m0: number, s0: number, m1: number, s1: number): void {
+    const h = this.options.criticHidden;
+    const at = p.length - h - 1;
+    for (let i = 0; i < h; i++) p[at + i] = (p[at + i]! * s0) / s1;
+    p[at + h] = (p[at + h]! * s0 + m0 - m1) / s1;
+  }
+
+  // Folds the batch's returns into the running mean and variance (count capped) and keeps the critic's outputs unchanged (PopArt).
+  private updateReturnStats(ret: Float64Array): void {
+    const n = ret.length;
+    let m = 0;
+    for (let i = 0; i < n; i++) m += ret[i]!;
+    m /= n;
+    let v = 0;
+    for (let i = 0; i < n; i++) v += (ret[i]! - m) ** 2;
+    v /= n;
+    const old = this.rn;
+    const count = old.count + n;
+    const d = m - old.mean;
+    const mean = old.count === 0 ? m : old.mean + (d * n) / count;
+    const variance = old.count === 0 ? v : (old.variance * old.count + v * n + (d * d * old.count * n) / count) / count;
+    const s0 = Math.sqrt(old.variance) || 1;
+    this.rn = { mean, variance, count: Math.min(count, RETURN_NORM_COUNT_CAP) };
+    this.rescaleOutput(this.criticN!, old.mean, s0, mean, Math.sqrt(variance) || 1);
   }
 
   // Policy loss of sample i after a forward of `net`: writes d(loss)/d(outputs) to dOut, adds the std gradient; false when the sample is clipped (no gradient).
@@ -785,6 +889,11 @@ export class Ppo {
     let stop = false;
     this.lastEpochs = 0;
     const before = o.diag ? this.diagBatch(b) : null;
+    const norm = this.criticN !== null;
+    if (norm) this.updateReturnStats(b.ret);
+    const cp = this.criticN ?? this.critic; // the parameters the critic trains
+    const mu = this.rn.mean;
+    const sdR = Math.sqrt(this.rn.variance) || 1;
     for (let epoch = 0; epoch < o.epochs && !stop; epoch++) {
       shuffle(order, this.rng);
       this.lastEpochs++;
@@ -807,13 +916,13 @@ export class Ppo {
           else if (hit0) this.policyNet.backward(this.theta, dOut, gPol);
           else if (hit1) this.policyNet2.backward(this.theta, dOut2, gPol);
           if (pair) {
-            Mlp.forward2(this.criticNet, this.criticNet2, this.critic, b.obs, i0 * b.stride, i1 * b.stride);
-            dV[0] = this.criticNet.acts[2]![0]! - b.ret[i0]!;
-            dV2[0] = this.criticNet2.acts[2]![0]! - b.ret[i1]!;
-            Mlp.backward2(this.criticNet, this.criticNet2, this.critic, dV, dV2, gCrit);
+            Mlp.forward2(this.criticNet, this.criticNet2, cp, b.obs, i0 * b.stride, i1 * b.stride);
+            dV[0] = this.criticNet.acts[2]![0]! - (norm ? (b.ret[i0]! - mu) / sdR : b.ret[i0]!);
+            dV2[0] = this.criticNet2.acts[2]![0]! - (norm ? (b.ret[i1]! - mu) / sdR : b.ret[i1]!);
+            Mlp.backward2(this.criticNet, this.criticNet2, cp, dV, dV2, gCrit);
           } else {
-            dV[0] = this.criticNet.forward(this.critic, b.obs, i0 * b.stride)[0]! - b.ret[i0]!;
-            this.criticNet.backward(this.critic, dV, gCrit);
+            dV[0] = this.criticNet.forward(cp, b.obs, i0 * b.stride)[0]! - (norm ? (b.ret[i0]! - mu) / sdR : b.ret[i0]!);
+            this.criticNet.backward(cp, dV, gCrit);
           }
         }
         const m = end - start;
@@ -843,7 +952,11 @@ export class Ppo {
         }
         this.policyAdam.step(this.theta, gPol);
         this.stdAdam.step(this.logStd, gStd);
-        this.criticAdam.step(this.critic, gCrit);
+        this.criticAdam.step(cp, gCrit);
+        if (this.criticN) {
+          this.critic.set(this.criticN);
+          this.rescaleOutput(this.critic, 0, 1, -mu / sdR, 1 / sdR); // normalised -> raw: out * sd + mu
+        }
         for (let a = 0; a < ACTIONS; a++) this.logStd[a] = Math.min(LOG_STD_RANGE[1], Math.max(o.logStdMin ?? LOG_STD_RANGE[0], this.logStd[a]!));
       }
     }
