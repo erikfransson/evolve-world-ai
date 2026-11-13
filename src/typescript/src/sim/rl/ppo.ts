@@ -12,6 +12,7 @@ import type { EnvSpec, Learner, Library } from "./env.ts";
 import { HELD_BASE, scoreGenomes } from "./trainer.ts";
 import type { RlTrainer, Score, Scorer, StepResult } from "./trainer.ts";
 import { assertFinite } from "./resume.ts";
+import { MlpBatch, SparseRows } from "./mlpBatch.ts";
 
 // Backprop RL: PPO (Schulman et al. 2017) on the creature's own brain. The policy samples the pre-tanh turn and thrust of the brain's
 // output layer from a Gaussian with a learned, state-free log-std; the mean action (the brain as it is) is what plays held-out and in the
@@ -37,6 +38,7 @@ export interface PpoOptions {
   logStdMin?: number; // floor of the learned log-std (-1 by default: the policy keeps exploring); never below LOG_STD_RANGE[0]
   diag?: boolean; // fill Ppo.lastDiag after every update (no effect on the training)
   sampleCap?: number; // most samples one update trains on, drawn evenly at random (deterministic per iteration) from the batch; 0 or unset: all
+  batchedUpdate?: boolean; // the update runs a minibatch through the nets as matrices (mlpBatch.ts, bit-identical to the one-sample loops); on unless false
   returnNorm?: boolean; // the critic learns running-normalised returns (PopArt: its outputs stay in return units, so rollouts are unchanged); off by default
 }
 
@@ -623,6 +625,10 @@ export class Ppo {
   private readonly criticNet: Mlp;
   private readonly policyNet2: Mlp; // second nets for the pairs of samples
   private readonly criticNet2: Mlp;
+  private batchPol: MlpBatch | null = null; // the batched update's nets (options.batchedUpdate)
+  private batchCrit: MlpBatch | null = null;
+  private readonly sd = new Float64Array(ACTIONS); // exp(logStd) of the current minibatch
+  private readonly outSize: number; // outputs of the policy net
   private readonly policyAdam: Adam;
   private readonly stdAdam: Adam;
   private readonly criticAdam: Adam;
@@ -653,6 +659,7 @@ export class Ppo {
     this.criticNet = new Mlp(criticSizes);
     this.policyNet2 = new Mlp(sizes, ACTIONS);
     this.criticNet2 = new Mlp(criticSizes);
+    this.outSize = sizes[sizes.length - 1]!;
     this.policyAdam = new Adam(this.theta.length, this.options.lr);
     this.stdAdam = new Adam(ACTIONS, this.options.lr);
     this.criticAdam = new Adam(this.critic.length, this.options.criticLr);
@@ -856,11 +863,16 @@ export class Ppo {
 
   // Policy loss of sample i after a forward of `net`: writes d(loss)/d(outputs) to dOut, adds the std gradient; false when the sample is clipped (no gradient).
   private policyLoss(b: Batch, i: number, net: Mlp, dOut: Float64Array, gStd: Float64Array): boolean {
+    for (let a = 0; a < ACTIONS; a++) this.sd[a] = Math.exp(this.logStd[a]!);
+    return this.lossAt(b, i, net.acts[net.sizes.length - 1]!, 0, dOut, 0, gStd);
+  }
+
+  // The same for outputs u that start at uOff, with d(loss)/d(outputs) written at dOff. this.sd holds exp(logStd).
+  private lossAt(b: Batch, i: number, u: Float64Array, uOff: number, dOut: Float64Array, dOff: number, gStd: Float64Array): boolean {
     const o = this.options;
-    const u = net.acts[net.sizes.length - 1]!;
     let lp = 0;
     for (let a = 0; a < ACTIONS; a++) {
-      const eps = (b.z[i * ACTIONS + a]! - u[a]!) / Math.exp(this.logStd[a]!);
+      const eps = (b.z[i * ACTIONS + a]! - u[uOff + a]!) / this.sd[a]!;
       lp += -0.5 * eps * eps - this.logStd[a]! - 0.5 * LOG_2PI;
     }
     const ratio = Math.exp(lp - b.logp[i]!);
@@ -872,14 +884,35 @@ export class Ppo {
       if (clipped) this.dgrad.clipSamples++;
     }
     const dLp = clipped ? 0 : -ratio * A; // d(loss)/d(log prob), loss = -min(r A, clip(r) A)
-    dOut.fill(0);
+    dOut.fill(0, dOff, dOff + this.outSize);
     for (let a = 0; a < ACTIONS; a++) {
-      const sd = Math.exp(this.logStd[a]!);
-      const eps = (b.z[i * ACTIONS + a]! - u[a]!) / sd;
-      dOut[a] = (dLp * eps) / sd;
+      const sd = this.sd[a]!;
+      const eps = (b.z[i * ACTIONS + a]! - u[uOff + a]!) / sd;
+      dOut[dOff + a] = (dLp * eps) / sd;
       gStd[a] += dLp * (eps * eps - 1) - o.entropy;
     }
     return dLp !== 0;
+  }
+
+  // The minibatch order[start ... end) through both nets as matrices; adds the gradients in sample order, as the loop over pairs does.
+  private batchedGradients(b: Batch, sp: SparseRows, order: number[], start: number, end: number, cp: Float32Array, gPol: Float64Array, gStd: Float64Array, gCrit: Float64Array, norm: boolean, mu: number, sdR: number): void {
+    const pol = this.batchPol!;
+    const crit = this.batchCrit!;
+    const m = end - start;
+    for (let a = 0; a < ACTIONS; a++) this.sd[a] = Math.exp(this.logStd[a]!);
+    pol.forward(this.theta, b.obs, b.stride, sp, order, start, m);
+    crit.forward(cp, b.obs, b.stride, sp, order, start, m);
+    const u = pol.out;
+    const dOut = pol.outDelta;
+    const dV = crit.outDelta;
+    const v = crit.out;
+    for (let s = 0; s < m; s++) {
+      const i = order[start + s]!;
+      this.lossAt(b, i, u, s * this.outSize, dOut, s * this.outSize, gStd);
+      dV[s] = v[s]! - (norm ? (b.ret[i]! - mu) / sdR : b.ret[i]!);
+    }
+    pol.backward(this.theta, b.obs, b.stride, sp, gPol);
+    crit.backward(cp, b.obs, b.stride, sp, gCrit);
   }
 
   private update(b: Batch): void {
@@ -900,6 +933,13 @@ export class Ppo {
     const cp = this.criticN ?? this.critic; // the parameters the critic trains
     const mu = this.rn.mean;
     const sdR = sdOf(this.rn.variance);
+    let sparse: SparseRows | null = null; // the nonzero inputs, found once for the epochs
+    if (o.batchedUpdate !== false) {
+      const cap = Math.min(b.n, o.minibatch);
+      this.batchPol = new MlpBatch(this.policyNet.sizes, ACTIONS, cap);
+      this.batchCrit = new MlpBatch(this.criticNet.sizes, 1, cap);
+      sparse = new SparseRows(b.obs, b.n, b.stride);
+    }
     for (let epoch = 0; epoch < o.epochs && !stop; epoch++) {
       shuffle(order, this.rng);
       this.lastEpochs++;
@@ -909,8 +949,9 @@ export class Ppo {
         gPol.fill(0);
         gStd.fill(0);
         gCrit.fill(0);
+        if (sparse) this.batchedGradients(b, sparse, order, start, end, cp, gPol, gStd, gCrit, norm, mu, sdR);
         // Samples go through the nets in pairs; the gradient still adds in sample order.
-        for (let s = start; s < end; s += 2) {
+        else for (let s = start; s < end; s += 2) {
           const pair = s + 1 < end;
           const i0 = order[s]!;
           const i1 = pair ? order[s + 1]! : i0;
