@@ -1,7 +1,7 @@
 import { genomeLength, layerSizes } from "../brain.ts";
 import type { EcoConfig } from "../ecoConfig.ts";
 import { Ecosystem } from "../ecosystem.ts";
-import type { CastMember, ItemSpot } from "../ecosystem.ts";
+import type { CastMember, EcoCreature, ItemSpot } from "../ecosystem.ts";
 import { createRng } from "../rng.ts";
 import { OUTPUT_SIZE } from "../sensors.ts";
 import { SenseKernels } from "../wasm/senseKernels.ts";
@@ -56,8 +56,8 @@ export interface CrowdTask {
   bootstrap?: boolean; // a body alive at the time cap ends on V(s_T) instead of 0 (true by default; only a death is terminal)
 }
 
-// gamma 0.9997 per tick: a 110 s horizon (t11-design §5). lambda 0.995 per decision keeps an advantage half-life of about 1 min at
-// repeat 3 (0.95 would cut it to 1.3 s, red team item 1).
+// gamma 0.9997 per tick: a 110 s horizon (t11-design §5). At repeat 3, lambda 0.995 per decision halves after about 138 decisions (13.8 s),
+// and with gamma about 11.7 s (0.95 would cut it to 1.3 s, red team item 1); E1 may ablate it.
 export const CROWD_DEFAULTS = { repeat: 3, gamma: 0.9997, lambda: 0.995 } as const;
 
 // One body's samples, as Ppo takes them (reward is the body's return, the sum of rewards), plus what tests and diagnostics read.
@@ -95,6 +95,7 @@ let spareKernels: SenseKernels | null = null;
 
 interface Body {
   id: number;
+  m: EcoCreature | null; // set once the world is built; births are off, so it stays this body's while it lives
   group: number;
   policy: number;
   obs: Float32Array;
@@ -142,7 +143,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const stride = sizes[0]! + 1;
       strides[grp.policy] = stride;
       cast.push({ ...m, genome: p.theta });
-      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), n: 0, bites: 0, alive: true });
+      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, alive: true });
     }
   }
   const critics = task.policies.map((p, i) => (strides[i] ? new Mlp([strides[i]!, p.criticHidden, 1]) : null));
@@ -153,7 +154,8 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
   spareKernels = null;
   const eco = new Ecosystem(config, null, { cast, items: world.items, kernels: kernels ?? undefined });
   const viaKernels = eco.wasm;
-  if (viaKernels) for (const b of bodies) if (eco.get(b.id)!.creature.kernelOwner !== kernels) throw new Error("crowd rollout bodies must run on the rollout's kernels (too many rays?)");
+  for (const b of bodies) b.m = eco.get(b.id)!;
+  if (viaKernels) for (const b of bodies) if (b.m!.creature.kernelOwner !== kernels) throw new Error("crowd rollout bodies must run on the rollout's kernels (too many rays?)");
 
   const outcomes: BodyOutcome[] = Array.from({ length: total }, (_, id) => ({ id, group: groupOf[id]!, life: 0, alive: true, food: 0, poison: 0, kills: 0, energy: 0 }));
   const byId: (Body | undefined)[] = new Array(total);
@@ -180,7 +182,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
 
   // Writes the body's current brain input into out[at ..].
   const readInput = (b: Body, out: Float32Array, at: number): void => {
-    const c = eco.get(b.id)!.creature;
+    const c = b.m!.creature;
     if (viaKernels) kernels!.readInput(c, out, at);
     else out.set(c.brain.layerActivations()[0]!, at);
   };
@@ -190,6 +192,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     eco.prepareTick();
     eco.sensePhase();
     const sample = t % repeat === 0;
+    const f32 = viaKernels ? kernels!.f32 : undefined; // fetched once per tick (growth replaces it)
     for (const b of bodies) {
       if (!b.alive) continue;
       const held = b.held;
@@ -211,13 +214,15 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
         }
         b.logp[b.n++] = lp;
       }
-      const out = eco.get(b.id)!.creature.outputs;
-      for (let a = 0; a < ACTIONS; a++) out[a] = Math.tanh(held[a]!);
+      const c = b.m!.creature;
+      const out = c.outputArray(f32);
+      const o0 = viaKernels ? kernels!.outputAt(c) : 0;
+      for (let a = 0; a < ACTIONS; a++) out[o0 + a] = Math.tanh(held[a]!);
     }
     eco.finishTick();
     for (const b of bodies) {
       if (!b.alive) continue;
-      const m = eco.get(b.id)!;
+      const m = b.m!;
       b.rewards[b.n - 1]! += perTick;
       if (w.poisonCost !== 0 && m.poisonBites > b.bites) {
         b.rewards[b.n - 1]! -= w.poisonCost * (m.poisonBites - b.bites);
