@@ -10,6 +10,7 @@ import { HIT_FOOD, HIT_POISON } from "../types.ts";
 import { SenseKernels } from "../wasm/senseKernels.ts";
 import { BLANK_ENV, charger, envConfig } from "./env.ts";
 import type { Learner } from "./env.ts";
+import type { CrowdGroup, CrowdWorld } from "./crowdRollout.ts";
 
 // T11 self-play worlds (design: t11-design.md section 4): eight regimes, each a Live-rules world with food drawn as a scarcity ratio,
 // an episode length and a start energy chosen so that a body that does not eat dies. Everything here is a function of (regime, seed).
@@ -166,6 +167,19 @@ export function placeGroups(w: WorldDraw, sizes: readonly number[]): Spot[][] {
     }
     return out;
   });
+}
+
+// A group to play: the league member (name), its learner (plan and genome; a learning group's genome is replaced by its policy's theta),
+// and the policy index it trains (null for a frozen member).
+export interface GroupSpec extends CrowdGroup { learner: Learner }
+
+// The CrowdWorld of a draw (crowdRollout.ts): groups' counts must sum to w.crowd. Bodies are in group order, placed by placeGroups.
+export function buildWorld(w: WorldDraw, groups: readonly GroupSpec[]): CrowdWorld {
+  const config = configFor(w);
+  const spots = placeGroups(w, groups.map((g) => g.count));
+  const hue = speciesList(config)[0]!.hue;
+  const cast: CastMember[] = groups.flatMap((g, i) => spots[i]!.map((s) => ({ species: 0, plan: g.learner.plan, genome: g.learner.genome, x: s.x, y: s.y, heading: s.heading, hue: i === 0 ? 48 : hue < 0 ? 205 : hue, energy: w.energy })));
+  return { config, cast, ...(w.items ? { items: w.items } : {}), seconds: w.seconds, groups: groups.map(({ name, count, policy }) => ({ name, count, policy })) };
 }
 
 // ---- regime gate (design section 4) ----

@@ -1,7 +1,7 @@
 import { liveConfig } from "../../server/src/config.ts";
 import { MAP_DENSITY_MAX } from "../../src/typescript/src/sim/terrain.ts";
 import { itemsPerDensity } from "../../src/typescript/src/sim/config.ts";
-import { BURN, LIVE_RULES, REGIMES, configFor, draw, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
+import { BURN, LIVE_RULES, REGIMES, configFor, draw, buildWorld, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
 import { charger } from "../../src/typescript/src/sim/rl/env.ts";
 
 // Self-play worlds: Live rules kept equal to the server's, scarcity ratio, mud cap, placement and the regime gate.
@@ -96,4 +96,16 @@ describe("selfplayWorlds", () => {
     expect(row.still).toBeLessThan(0.45);
     expect(row.straight).toBeLessThan(0.45);
   }, 60_000);
+
+  it("buildWorld returns a CrowdWorld the rollout accepts: cast in group order, energy per body, thinkEvery 1", () => {
+    const w = draw("brawl", 3);
+    const l = charger("ecosystem", 0.5);
+    const a = w.crowd - 4;
+    const cw = buildWorld(w, [{ name: "M", count: a, policy: 0, learner: l }, { name: "F", count: 4, policy: null, learner: l }]);
+    expect(cw.cast.length).toBe(w.crowd);
+    expect(cw.groups.map((g) => g.count)).toEqual([a, 4]);
+    expect(cw.config.eco.thinkEvery).toBe(1);
+    expect(cw.cast.every((c) => c.energy === w.energy)).toBe(true);
+    expect(cw.seconds).toBe(w.seconds);
+  });
 });
