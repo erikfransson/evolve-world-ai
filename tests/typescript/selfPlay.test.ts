@@ -43,6 +43,13 @@ describe("selfPlay", () => {
     expect(all.logs[0]!.bodies).toBeGreaterThan(tiny.worlds!);
   }, 120_000);
 
+  it("gives the same result on 2 worker threads as inline", async () => {
+    const a = await runSelfPlay({ ...tiny, rounds: 1 });
+    const b = await runSelfPlay({ ...tiny, rounds: 1, threads: 2 });
+    expect(b.logs.map(core)).toEqual(a.logs.map(core));
+    expect(Array.from(b.learner.genome)).toEqual(Array.from(a.learner.genome));
+  }, 120_000);
+
   it("splits bodies with at least one for main and each opponent", () => {
     expect(splitBodies(10, 0.5, ["a", "b", "c"])).toEqual({ main: 5, counts: [2, 2, 1] });
     expect(splitBodies(3, 0.9, ["a", "b", "c"])).toEqual({ main: 1, counts: [1, 1] });

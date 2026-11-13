@@ -26,8 +26,7 @@ import { BLANK_ENV, poolLearner } from "./sim/rl/env.ts";
 import type { Learner } from "./sim/rl/env.ts";
 import { DESIGN_PANEL, designLearner } from "./sim/rl/designPanel.ts";
 import { checkLearner, serialiseLearner } from "./sim/rl/library.ts";
-import { playCrowd } from "./sim/rl/crowdRollout.ts";
-import type { BodyRollout, CrowdPolicy, CrowdResult, CrowdTask, CrowdWorld } from "./sim/rl/crowdRollout.ts";
+import type { BodyRollout, CrowdPolicy } from "./sim/rl/crowdRollout.ts";
 import { addFixed, createLeague, cyclingIndex, drawWorld, forgettingIndex, loadLeague, memberById, recordUpdates, recordWorld, saveLeague, setTrained, standings } from "./sim/rl/league.ts";
 import type { BodyRow, League, LeagueConfig } from "./sim/rl/league.ts";
 import { LONG_HORIZON_GAMMA, Ppo } from "./sim/rl/ppo.ts";
@@ -38,19 +37,12 @@ import { REGIMES, buildWorld, configFor, draw, placeGroups } from "./sim/rl/self
 import type { GroupSpec, Regime } from "./sim/rl/selfplayWorlds.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
 import { loadLearners } from "./t11Bench.ts";
+import { createLeaguePool } from "./worker/leaguePool.ts";
+import type { CrowdJob, LeaguePool } from "./worker/leaguePool.ts";
 
 const FOUNDERS_FILE = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
 
-// The pool seam: WP5's worker pool (worker/leaguePool.ts) implements the same play() behind --threads.
-export interface CrowdJob { world: CrowdWorld; task: CrowdTask }
-export interface CrowdPool {
-  play(jobs: readonly CrowdJob[]): Promise<CrowdResult[]>;
-  close(): void;
-}
-export const inProcessPool: CrowdPool = {
-  play: async (jobs) => jobs.map((j) => playCrowd(j.world, j.task)),
-  close: () => {},
-};
+export type CrowdPool = LeaguePool;
 
 export interface SelfPlayOptions {
   from: string;
@@ -177,9 +169,18 @@ export function splitBodies(crowd: number, selfShare: number, opponents: readonl
   return { main, counts: Array.from({ length: k }, (_, i) => Math.floor(rest / k) + (i < rest % k ? 1 : 0)) };
 }
 
-export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, pool: CrowdPool = inProcessPool): Promise<SelfPlayResult> {
+// threads 1 plays inline, more use worker_threads (worker/leaguePool.ts); a pool given by the caller is left open.
+export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, given?: CrowdPool): Promise<SelfPlayResult> {
   const o: SelfPlayOptions = { ...DEFAULT_OPTIONS, ...opts };
-  if (o.threads !== 1) throw new Error("--threads above 1 needs the league pool (worker/leaguePool.ts), not wired yet");
+  const pool = given ?? createLeaguePool(o.threads);
+  try {
+    return await runRounds(o, pool);
+  } finally {
+    if (!given) pool.close();
+  }
+}
+
+async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayResult> {
   const start = startLearner(o.from, o.foundersFile, o.pool);
   const sizes = layerSizes(configFor(draw("plains", 1)), start.plan);
   const glen = (plan: Learner["plan"]): number => genomeLength(layerSizes(configFor(draw("plains", 1)), plan));
