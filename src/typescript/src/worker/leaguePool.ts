@@ -115,32 +115,39 @@ export class LeaguePoolImpl implements LeaguePool {
     if (this.broken) return Promise.reject(this.broken.error);
     if (this.run) return Promise.reject(new Error("pool already running"));
     if (!jobs.length) return Promise.resolve([]);
-    const index = new Map<Float32Array, number>();
-    const genomes: Float32Array[] = [];
-    const ix = (g: Float32Array): number => {
-      let i = index.get(g);
-      if (i === undefined) index.set(g, (i = genomes.push(g) - 1));
-      return i;
-    };
-    const msgs: LeagueIn[] = jobs.map(({ world, task }, id) => {
-      const { cast, ...rest } = world;
-      const { policies, ...taskRest } = task;
-      return {
-        type: "play", id, world: rest, task: taskRest,
-        cast: cast.map(({ genome: _genome, ...m }) => m),
-        castGenome: Int32Array.from(cast, (m) => ix(m.genome as Float32Array)),
-        policies: policies.map((p: CrowdPolicy) => ({ theta: ix(p.theta), critic: ix(p.critic), logStd: p.logStd, criticHidden: p.criticHidden })),
+    let promise: Promise<CrowdResult[]> | null = null;
+    try {
+      const index = new Map<Float32Array, number>();
+      const genomes: Float32Array[] = [];
+      const ix = (g: Float32Array): number => {
+        let i = index.get(g);
+        if (i === undefined) index.set(g, (i = genomes.push(g) - 1));
+        return i;
       };
-    });
-    for (const port of this.ports) {
-      const copies = genomes.map((g) => g.slice()); // a copy per helper, handed over
-      port.post({ type: "round", genomes: copies }, copies.map((g) => g.buffer as ArrayBuffer));
-    }
-    return new Promise((resolve, reject) => {
-      this.run = { jobs: msgs, results: new Array(jobs.length), done: new Array(jobs.length).fill(false), next: 0, remaining: jobs.length, resolve, reject };
+      const msgs: LeagueIn[] = jobs.map(({ world, task }, id) => {
+        const { cast, ...rest } = world;
+        const { policies, ...taskRest } = task;
+        return {
+          type: "play", id, world: rest, task: taskRest,
+          cast: cast.map(({ genome: _genome, ...m }) => m),
+          castGenome: Int32Array.from(cast, (m) => ix(m.genome as Float32Array)),
+          policies: policies.map((p: CrowdPolicy) => ({ theta: ix(p.theta), critic: ix(p.critic), logStd: p.logStd, criticHidden: p.criticHidden })),
+        };
+      });
+      promise = new Promise<CrowdResult[]>((resolve, reject) => {
+        this.run = { jobs: msgs, results: new Array(jobs.length), done: new Array(jobs.length).fill(false), next: 0, remaining: jobs.length, resolve, reject };
+      });
       this.arm();
+      for (const port of this.ports) {
+        const copies = genomes.map((g) => g.slice()); // a copy per helper, handed over
+        port.post({ type: "round", genomes: copies }, copies.map((g) => g.buffer as ArrayBuffer));
+      }
       this.dispatch();
-    });
+      return promise;
+    } catch (error) {
+      this.fail(error); // a post that throws (DataCloneError) breaks the pool and terminates the helpers
+      return promise ?? Promise.reject(error); // the run's own promise, already rejected by fail()
+    }
   }
 
   close(): void {
@@ -200,18 +207,25 @@ export class LeaguePoolImpl implements LeaguePool {
 export function createLeaguePool(threads: number): LeaguePool {
   if (!Number.isInteger(threads) || threads < 1) throw new Error("threads must be a positive integer");
   if (threads === 1) return new LeaguePoolImpl([inlineLeaguePort()]);
-  const ports: LeaguePort[] = [];
-  for (let i = 0; i < threads; i++) {
-    const worker = new Worker(new URL("./leagueHelperNode.ts", import.meta.url));
-    ports.push({
-      post: (msg, transfer) => worker.postMessage(msg, (transfer ?? []) as ArrayBuffer[]),
-      onMessage: (callback) => { worker.on("message", callback); },
-      onError: (callback) => {
-        worker.on("error", callback);
-        worker.on("exit", (code) => callback(new Error(`league helper exited with code ${code}`)));
-      },
-      terminate: () => { void worker.terminate(); },
-    });
+  return new LeaguePoolImpl(workerPorts(threads, () => new Worker(new URL("./leagueHelperNode.ts", import.meta.url))));
+}
+
+// Ports over n new workers; if one fails to start, the ones already running are terminated.
+export function workerPorts(n: number, spawn: () => Worker): LeaguePort[] {
+  const workers: Worker[] = [];
+  try {
+    for (let i = 0; i < n; i++) workers.push(spawn());
+  } catch (error) {
+    for (const w of workers) void w.terminate();
+    throw error;
   }
-  return new LeaguePoolImpl(ports);
+  return workers.map((worker) => ({
+    post: (msg, transfer) => worker.postMessage(msg, (transfer ?? []) as ArrayBuffer[]),
+    onMessage: (callback) => { worker.on("message", callback); },
+    onError: (callback) => {
+      worker.on("error", callback);
+      worker.on("exit", (code) => callback(new Error(`league helper exited with code ${code}`)));
+    },
+    terminate: () => { void worker.terminate(); },
+  }));
 }

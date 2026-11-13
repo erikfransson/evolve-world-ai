@@ -3,7 +3,8 @@ import { BLANK_ENV, castFor, envConfig, randomLearner } from "../../src/typescri
 import type { EnvSpec, Learner } from "../../src/typescript/src/sim/rl/env.ts";
 import { playCrowd } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
 import type { CrowdGroup, CrowdTask, CrowdWorld } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
-import { LeaguePoolImpl, createLeaguePool, inlineLeaguePort } from "../../src/typescript/src/worker/leaguePool.ts";
+import { Worker } from "node:worker_threads";
+import { LeaguePoolImpl, createLeaguePool, inlineLeaguePort, workerPorts } from "../../src/typescript/src/worker/leaguePool.ts";
 import type { CrowdJob, LeagueIn, LeagueOut, LeaguePort } from "../../src/typescript/src/worker/leaguePool.ts";
 import { testRng } from "./helpers.ts";
 
@@ -107,12 +108,92 @@ describe("league pool", () => {
   }, 120_000);
 
   it("sends each distinct genome once per helper", async () => {
-    const sent: LeagueIn[] = [];
-    const spy: LeaguePort = { ...inlineLeaguePort(), post: (m: LeagueIn) => { sent.push(m); } };
-    const pool = new LeaguePoolImpl([spy]);
-    void pool.play(jobs([1, 2, 3])).catch(() => {});
-    const round = sent.find((m) => m.type === "round") as Extract<LeagueIn, { type: "round" }>;
-    expect(round.genomes.length).toBe(3); // the learner's genome, theta and critic, shared by all three jobs
-    pool.close();
+    const sent: LeagueIn[][] = [[], []];
+    const ports: LeaguePort[] = sent.map((log) => {
+      const inline = inlineLeaguePort();
+      return { ...inline, post: (m: LeagueIn) => { log.push(m); inline.post(m); } };
+    });
+    const pool = new LeaguePoolImpl(ports);
+    try {
+      expect((await pool.play(jobs([1, 2, 3]))).length).toBe(3);
+      for (const log of sent) {
+        const rounds = log.filter((m) => m.type === "round") as Extract<LeagueIn, { type: "round" }>[];
+        expect(rounds.length).toBe(1);
+        expect(rounds[0]!.genomes.length).toBe(3); // the learner's genome, theta and critic, shared by all three jobs
+      }
+    } finally {
+      pool.close();
+    }
+  }, 120_000);
+
+  it("a post that throws rejects play() at once and does not wedge the pool", async () => {
+    for (const where of ["round", "play"] as const) {
+      let terminated = 0;
+      const inline = inlineLeaguePort();
+      const port: LeaguePort = { ...inline, terminate: () => { terminated++; }, post: (m: LeagueIn) => { if (m.type === where) throw new Error("DataCloneError"); inline.post(m); } };
+      const pool = new LeaguePoolImpl([port]);
+      await expect(pool.play(jobs([1]))).rejects.toThrow(/DataCloneError/);
+      await expect(pool.play(jobs([1]))).rejects.toThrow(/DataCloneError/); // not "already running"
+      expect(terminated).toBe(1);
+    }
+  });
+
+  it("stall watchdog: a silent helper rejects after the timeout and the helpers are terminated; completion disarms it", async () => {
+    vi.useFakeTimers();
+    try {
+      let terminated = 0;
+      const silent: LeaguePort = { post: () => {}, onMessage: () => {}, onError: () => {}, terminate: () => { terminated++; } };
+      const stuck = new LeaguePoolImpl([silent, { ...silent }]);
+      const p = stuck.play(jobs([1]));
+      const assertion = expect(p).rejects.toThrow(/seem stuck/);
+      await vi.advanceTimersByTimeAsync(599_000);
+      expect(terminated).toBe(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await assertion;
+      expect(terminated).toBe(2);
+
+      const ok = new LeaguePoolImpl([{ ...inlineLeaguePort(), terminate: () => { terminated++; } }]);
+      const q = ok.play(jobs([1]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await q).length).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(700_000);
+      expect(terminated).toBe(2); // the disarmed timer did not fire
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 120_000);
+
+  it("threaded close() terminates every worker", async () => {
+    const spy = vi.spyOn(Worker.prototype, "terminate");
+    try {
+      const pool = createLeaguePool(2);
+      await pool.play(jobs([1, 2]));
+      const before = spy.mock.calls.length;
+      pool.close();
+      expect(spy.mock.calls.length - before).toBe(2);
+      await Promise.all(spy.mock.results.slice(before).map((r) => r.value)); // the threads are gone when terminate resolves
+    } finally {
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it("a worker that fails to start terminates the ones already running", () => {
+    const made: Worker[] = [];
+    let n = 0;
+    const spawn = (): Worker => {
+      if (++n === 3) throw new Error("spawn failed");
+      const w = new Worker("setInterval(() => {}, 1000)", { eval: true });
+      made.push(w);
+      return w;
+    };
+    const spy = vi.spyOn(Worker.prototype, "terminate");
+    try {
+      expect(() => workerPorts(3, spawn)).toThrow(/spawn failed/);
+      expect(spy.mock.calls.length).toBe(2);
+    } finally {
+      spy.mockRestore();
+      for (const w of made) void w.terminate();
+    }
   });
 });
