@@ -116,6 +116,12 @@ export class SenseKernels {
     return this.brains.f32.subarray(at, at + c.brain.sizes[0]!);
   }
 
+  // Copies the creature's brain input from the last batch into out[offset ..], for a caller that runs its own policy on many creatures (crowdRollout).
+  readInput(c: Creature, out: Float32Array, offset = 0): void {
+    const at = this.brains.inputAt(c.kernelSlot);
+    out.set(this.brains.f32.subarray(at, at + c.brain.sizes[0]!), offset);
+  }
+
   // Gives a resident creature (see ResidentStore) its brain slot and tells its row where the kernels find it. The Creature calls it when made and on each
   // reset; the creature's brain then stays in its slot and a tick needs no per-creature slot work.
   attach(c: Creature, genome: Genome = c.brain.genome, sizes: readonly number[] = c.brain.sizes): void {
