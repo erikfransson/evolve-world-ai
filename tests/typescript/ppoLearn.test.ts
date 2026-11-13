@@ -10,10 +10,10 @@ const learner = randomLearner(env, 1);
 const sizes = layerSizes(layoutConfig(env.world), learner.plan);
 const make = (options: Partial<PpoOptions>): Ppo => new Ppo([env], learner, sizes, { episodes: 2, epochs: 2, minibatch: 64, ...options }, 7, null, null);
 
-const fingerprint = (p: Ppo): string => {
+const fingerprint = (p: Ppo, full = false): string => {
   const h = createHash("md5");
   const s = p.save();
-  h.update(JSON.stringify([s.theta, s.critic, s.logStd, s.rng, s.policyAdam.t]));
+  h.update(JSON.stringify(full ? s : [s.theta, s.critic, s.logStd, s.rng, s.policyAdam.t]));
   return h.digest("hex");
 };
 
@@ -70,6 +70,12 @@ describe("sampleCap", () => {
     expect(fingerprint(a)).toBe(fingerprint(b));
     expect(fingerprint(a)).not.toBe(fingerprint(full));
   });
+  it("draws different samples for a different seed at the same iteration", () => {
+    const a = make({ sampleCap: cap });
+    const b = new Ppo([env], learner, sizes, { episodes: 2, epochs: 2, minibatch: 64, sampleCap: cap }, 8, null, null);
+    const sub = (p: Ppo): Float64Array => (p as unknown as { subsample(b: unknown, c: number): { logp: Float64Array } }).subsample({ obs: new Float32Array(total * (sizes[0]! + 1)), stride: sizes[0]! + 1, z: new Float64Array(total * 2), logp: Float64Array.from({ length: total }, (_, i) => i), adv: new Float64Array(total), ret: new Float64Array(total), n: total }, cap).logp;
+    expect(Array.from(sub(a))).not.toEqual(Array.from(sub(b)));
+  });
   it("leaves a batch under the cap alone", () => {
     const a = make({ sampleCap: total + 5 });
     const b = make({});
@@ -100,18 +106,43 @@ describe("returnNorm", () => {
     }
     expect(err(norm)).toBeLessThan(0.3 * err(raw));
   });
-  it("keeps the critic's outputs unchanged when only the statistics move, and survives save and load", () => {
+  type Norm = { updateReturnStats(r: Float64Array): void; criticN: Float32Array; rn: { mean: number; variance: number } };
+  // The trained copy's output, de-normalised (out * sd + mean): the function the critic stands for.
+  const trainedAt = (ppo: Ppo, rollouts: Rollout[]): number[] => {
+    const n = ppo as unknown as Norm;
+    const stride = sizes[0]! + 1;
+    const net = new Mlp([stride, ppo.options.criticHidden, 1]);
+    const sd = Math.max(Math.sqrt(n.rn.variance), 1e-3);
+    return rollouts.flatMap((r) => Array.from({ length: r.logp.length }, (_, k) => net.forward(n.criticN, r.obs, k * stride)[0]! * sd + n.rn.mean));
+  };
+  it("keeps the critic's function unchanged when only the statistics move", () => {
     const ppo = make({ returnNorm: true });
-    const before = criticAt(ppo, base);
-    (ppo as unknown as { updateReturnStats(r: Float64Array): void }).updateReturnStats(Float64Array.from([5, 9, 40, -3]));
-    const out = criticAt(ppo, base);
-    for (let i = 0; i < before.length; i++) expect(out[i]).toBeCloseTo(before[i]!, 3);
+    const n = ppo as unknown as Norm;
+    n.updateReturnStats(Float64Array.from([2, 3, 1, 4]));
+    const before = trainedAt(ppo, base);
+    n.updateReturnStats(Float64Array.from([500, 900, 4000, -300]));
+    const after = trainedAt(ppo, base);
+    expect(n.rn.mean).toBeGreaterThan(100);
+    for (let i = 0; i < before.length; i++) expect(after[i]).toBeCloseTo(before[i]!, 2);
+  });
+  it("floors the return sd for a near-constant batch", () => {
+    const ppo = make({ returnNorm: true });
+    ppo.learn(base.map((r) => ({ ...r, ret: r.ret.map(() => 3) })));
     ppo.learn(scaled);
-    const again = make({ returnNorm: true });
-    again.load(JSON.parse(JSON.stringify(ppo.save())));
-    const a = criticAt(ppo, base);
-    const b = criticAt(again, base);
-    for (let i = 0; i < a.length; i++) expect(b[i]).toBeCloseTo(a[i]!, 3);
+    const n = ppo as unknown as Norm;
+    expect(n.rn.variance).toBeGreaterThan(1);
+    for (const w of [...n.criticN, ...criticAt(ppo, base)]) expect(Number.isFinite(w)).toBe(true);
+    expect(Math.max(...criticAt(ppo, base).map(Math.abs))).toBeLessThan(1e5);
+  });
+  it("resumes bit-exactly after save and load", () => {
+    const a = make({ returnNorm: true });
+    a.learn(scaled);
+    const b = make({ returnNorm: true });
+    b.load(JSON.parse(JSON.stringify(a.save())));
+    expect(fingerprint(b, true)).toBe(fingerprint(a, true));
+    a.learn(base);
+    b.learn(base);
+    expect(fingerprint(b, true)).toBe(fingerprint(a, true));
   });
 });
 

@@ -42,6 +42,8 @@ export interface PpoOptions {
 
 // gamma per tick for a horizon of about 3 300 ticks (110 s at 30 Hz), long enough to see starvation: PpoOptions.gamma = LONG_HORIZON_GAMMA.
 export const LONG_HORIZON_GAMMA = 0.9997;
+const RETURN_SD_FLOOR = 1e-3; // a near-constant batch must not blow the normalised targets up
+const sdOf = (variance: number): number => Math.max(Math.sqrt(variance), RETURN_SD_FLOOR);
 const RETURN_NORM_COUNT_CAP = 1e5; // samples the running return statistics average over, so they follow a drifting scale
 
 
@@ -600,7 +602,7 @@ export interface PpoState {
   iter: number;
   episodesPlayed: number;
   envOffset: number;
-  returnNorm?: { mean: number; variance: number; count: number }; // only with options.returnNorm
+  returnNorm?: { mean: number; variance: number; count: number; critic: number[] }; // only with options.returnNorm; critic is the trained normalised copy
 }
 
 export class Ppo {
@@ -625,6 +627,7 @@ export class Ppo {
   private readonly stdAdam: Adam;
   private readonly criticAdam: Adam;
   private readonly rng: StatefulRng;
+  private readonly seed: number;
   private envs: readonly EnvSpec[];
   private readonly learner: Learner;
   private readonly pool: readonly PoolEntry[] | null;
@@ -641,6 +644,7 @@ export class Ppo {
     this.theta = Float32Array.from(learner.genome);
     if (this.theta.length !== genomeLength(sizes)) throw new Error("genome does not fit the brain sizes");
     this.logStd = new Float64Array(ACTIONS).fill(Math.max(this.options.logStdMin ?? LOG_STD_RANGE[0], this.options.logStd)); // a floor above the start raises it before the first update
+    this.seed = seed;
     this.rng = createRng(deriveSeed(seed, 0x9905));
     const criticSizes = [sizes[0]! + 1, this.options.criticHidden, 1];
     this.critic = randomGenome(criticSizes, this.rng);
@@ -661,7 +665,7 @@ export class Ppo {
       theta: Array.from(this.theta), critic: Array.from(this.critic), logStd: Array.from(this.logStd),
       policyAdam: this.policyAdam.save(), stdAdam: this.stdAdam.save(), criticAdam: this.criticAdam.save(),
       rng: this.rng.state, iter: this.iter, episodesPlayed: this.episodesPlayed, envOffset: this.envOffset,
-      ...(this.criticN ? { returnNorm: { ...this.rn } } : {}),
+      ...(this.criticN ? { returnNorm: { ...this.rn, critic: Array.from(this.criticN) } } : {}),
     };
   }
 
@@ -682,10 +686,12 @@ export class Ppo {
     this.episodesPlayed = s.episodesPlayed;
     this.envOffset = s.envOffset;
     if (this.criticN && s.returnNorm) {
-      assertFinite("PPO return statistics", [s.returnNorm.mean, s.returnNorm.variance, s.returnNorm.count]);
-      this.rn = { ...s.returnNorm };
-      this.criticN.set(this.critic);
-      this.rescaleOutput(this.criticN, -this.rn.mean, 1, 0, Math.sqrt(this.rn.variance) || 1); // raw outputs -> normalised
+      const r = s.returnNorm;
+      assertFinite("PPO return statistics", [r.mean, r.variance, r.count]);
+      if (r.critic.length !== this.criticN.length) throw new Error("PPO state does not fit");
+      assertFinite("PPO normalised critic weight", r.critic);
+      this.rn = { mean: r.mean, variance: r.variance, count: r.count };
+      this.criticN.set(r.critic);
     } else if (this.criticN) {
       this.rn = { mean: 0, variance: 1, count: 0 };
       this.criticN.set(this.critic);
@@ -800,7 +806,7 @@ export class Ppo {
 
   // `cap` samples of the batch in their original order: a partial Fisher-Yates draw from a generator seeded by the iteration, so the same batch gives the same subsample.
   private subsample(b: Batch, cap: number): Batch {
-    const rng = createRng(deriveSeed(this.iter, 0xca9));
+    const rng = createRng(deriveSeed(deriveSeed(this.seed, 0xca9), this.iter));
     const idx = Int32Array.from({ length: b.n }, (_, i) => i);
     for (let k = 0; k < cap; k++) {
       const j = k + rng.int(b.n - k);
@@ -843,9 +849,9 @@ export class Ppo {
     const d = m - old.mean;
     const mean = old.count === 0 ? m : old.mean + (d * n) / count;
     const variance = old.count === 0 ? v : (old.variance * old.count + v * n + (d * d * old.count * n) / count) / count;
-    const s0 = Math.sqrt(old.variance) || 1;
+    const s0 = sdOf(old.variance);
     this.rn = { mean, variance, count: Math.min(count, RETURN_NORM_COUNT_CAP) };
-    this.rescaleOutput(this.criticN!, old.mean, s0, mean, Math.sqrt(variance) || 1);
+    this.rescaleOutput(this.criticN!, old.mean, s0, mean, sdOf(variance));
   }
 
   // Policy loss of sample i after a forward of `net`: writes d(loss)/d(outputs) to dOut, adds the std gradient; false when the sample is clipped (no gradient).
@@ -893,7 +899,7 @@ export class Ppo {
     if (norm) this.updateReturnStats(b.ret);
     const cp = this.criticN ?? this.critic; // the parameters the critic trains
     const mu = this.rn.mean;
-    const sdR = Math.sqrt(this.rn.variance) || 1;
+    const sdR = sdOf(this.rn.variance);
     for (let epoch = 0; epoch < o.epochs && !stop; epoch++) {
       shuffle(order, this.rng);
       this.lastEpochs++;
