@@ -38,9 +38,12 @@ export interface CrowdPolicy {
 
 // The survival reward of t11-design §5, per body: perMinute per minute lived, at the end endEnergy x min(1, energy / endEnergyScale)
 // for a survivor, minus poisonCost per poison bite (training only), and plus food per food bite (a shaped term, 0 by default).
+// energyPotential k adds the potential-based shaping gamma x k x E' - k x E per tick (E the body's energy, 0 once dead), which leaves the
+// optimal policy unchanged and credits eating and burning at once instead of at a death beyond the horizon.
 export interface SurvivalReward {
   perMinute: number;
   food?: number;
+  energyPotential?: number;
   endEnergy: number;
   endEnergyScale: number;
   poisonCost: number;
@@ -108,6 +111,7 @@ interface Body {
   n: number;
   bites: number; // poison bites already charged
   eaten: number; // food bites already paid
+  energy: number; // energy after the last tick, for the shaping term
   alive: boolean;
 }
 
@@ -146,7 +150,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const stride = sizes[0]! + 1;
       strides[grp.policy] = stride;
       cast.push({ ...m, genome: p.theta });
-      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, eaten: 0, alive: true });
+      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, eaten: 0, energy: 0, alive: true });
     }
   }
   const critics = task.policies.map((p, i) => (strides[i] ? new Mlp([strides[i]!, p.criticHidden, 1]) : null));
@@ -155,12 +159,16 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
   const everyTick = task.everyTick === true;
   const tmpIn = everyTick ? new Float32Array(Math.max(1, ...strides)) : null; // the fresh input on ticks between samples
   const food = w.food ?? 0;
+  const potential = w.energyPotential ?? 0;
 
   const kernels = config.eco.wasm ? (spareKernels ?? SenseKernels.create(config)) : null;
   spareKernels = null;
   const eco = new Ecosystem(config, null, { cast, items: world.items, kernels: kernels ?? undefined });
   const viaKernels = eco.wasm;
-  for (const b of bodies) b.m = eco.get(b.id)!;
+  for (const b of bodies) {
+    b.m = eco.get(b.id)!;
+    b.energy = b.m.creature.state.energy;
+  }
   if (viaKernels) for (const b of bodies) if (b.m!.creature.kernelOwner !== kernels) throw new Error("crowd rollout bodies must run on the rollout's kernels (too many rays?)");
 
   const outcomes: BodyOutcome[] = Array.from({ length: total }, (_, id) => ({ id, group: groupOf[id]!, life: 0, alive: true, food: 0, poison: 0, kills: 0, energy: 0 }));
@@ -185,6 +193,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       b.bites = m.poisonBites;
       if (food !== 0 && m.eaten > b.eaten) b.rewards[b.n - 1]! += food * (m.eaten - b.eaten); // food on the dying tick
       b.eaten = m.eaten;
+      if (potential !== 0) b.rewards[b.n - 1]! -= potential * b.energy;
     }
   };
 
@@ -239,6 +248,11 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       if (!b.alive) continue;
       const m = b.m!;
       b.rewards[b.n - 1]! += perTick;
+      if (potential !== 0) {
+        const e = m.creature.state.energy;
+        b.rewards[b.n - 1]! += potential * (task.gamma * e - b.energy);
+        b.energy = e;
+      }
       if (food !== 0 && m.eaten > b.eaten) {
         b.rewards[b.n - 1]! += food * (m.eaten - b.eaten);
         b.eaten = m.eaten;
