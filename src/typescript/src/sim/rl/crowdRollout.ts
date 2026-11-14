@@ -39,11 +39,13 @@ export interface CrowdPolicy {
 // The survival reward of t11-design §5, per body: perMinute per minute lived, at the end endEnergy x min(1, energy / endEnergyScale)
 // for a survivor, minus poisonCost per poison bite (training only), and plus food per food bite (a shaped term, 0 by default).
 // energyPotential k adds the potential-based shaping gamma x k x E' - k x E per tick (E the body's energy, 0 once dead), which leaves the
-// optimal policy unchanged and credits eating and burning at once instead of at a death beyond the horizon.
+// optimal policy unchanged and credits eating and burning at once instead of at a death beyond the horizon. That optimum is still the
+// short horizon's (brake when low, E1c), so energyReward k instead adds k x (E' - E) per tick, a net-energy reward that is not invariant.
 export interface SurvivalReward {
   perMinute: number;
   food?: number;
   energyPotential?: number;
+  energyReward?: number;
   endEnergy: number;
   endEnergyScale: number;
   poisonCost: number;
@@ -160,6 +162,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
   const tmpIn = everyTick ? new Float32Array(Math.max(1, ...strides)) : null; // the fresh input on ticks between samples
   const food = w.food ?? 0;
   const potential = w.energyPotential ?? 0;
+  const energyReward = w.energyReward ?? 0;
 
   const kernels = config.eco.wasm ? (spareKernels ?? SenseKernels.create(config)) : null;
   spareKernels = null;
@@ -193,7 +196,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       b.bites = m.poisonBites;
       if (food !== 0 && m.eaten > b.eaten) b.rewards[b.n - 1]! += food * (m.eaten - b.eaten); // food on the dying tick
       b.eaten = m.eaten;
-      if (potential !== 0) b.rewards[b.n - 1]! -= potential * b.energy;
+      if (potential !== 0 || energyReward !== 0) b.rewards[b.n - 1]! -= (potential + energyReward) * b.energy;
     }
   };
 
@@ -248,9 +251,9 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       if (!b.alive) continue;
       const m = b.m!;
       b.rewards[b.n - 1]! += perTick;
-      if (potential !== 0) {
+      if (potential !== 0 || energyReward !== 0) {
         const e = m.creature.state.energy;
-        b.rewards[b.n - 1]! += potential * (task.gamma * e - b.energy);
+        b.rewards[b.n - 1]! += potential * (task.gamma * e - b.energy) + energyReward * (e - b.energy);
         b.energy = e;
       }
       if (food !== 0 && m.eaten > b.eaten) {

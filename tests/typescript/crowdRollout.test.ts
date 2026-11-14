@@ -111,6 +111,17 @@ describe("playCrowd", () => {
     expect(dead).toBeGreaterThan(0);
   });
 
+  it("adds the energy reward k x (end energy - start energy) at any gamma, leaving the play unchanged", () => {
+    const k = 0.01;
+    for (const seed of [21, 22]) {
+      const world = (): CrowdWorld => envWorld(seed, 5, true, { ...env, seconds: 15 });
+      const base = playCrowd(world(), task(seed, { everyTick: true }));
+      const paid = playCrowd(world(), task(seed, { everyTick: true, reward: { ...SURVIVAL_REWARD, energyReward: k } }));
+      expect(paid.outcomes).toEqual(base.outcomes);
+      for (const r of paid.rollouts[0]!) expect(r.reward - base.rollouts[0]!.find((x) => x.id === r.id)!.reward).toBeCloseTo(k * (paid.outcomes[r.id]!.energy - env.learnerEnergy!), 6);
+    }
+  });
+
   // Oracle over these 12 worlds: 0.511 every-tick, 0.279 held, 0.448 for two frozen groups (the engine's own spread).
   it("with everyTick, a near-deterministic main and a frozen copy of the same theta outlive each other about half the time", { timeout: 180_000 }, () => {
     const founder = loadLearners("founder:oracle", FOUNDERS)[0]!.learner;
