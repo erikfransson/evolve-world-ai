@@ -37,9 +37,10 @@ export interface CrowdPolicy {
 }
 
 // The survival reward of t11-design §5, per body: perMinute per minute lived, at the end endEnergy x min(1, energy / endEnergyScale)
-// for a survivor, and minus poisonCost per poison bite (training only).
+// for a survivor, minus poisonCost per poison bite (training only), and plus food per food bite (a shaped term, 0 by default).
 export interface SurvivalReward {
   perMinute: number;
+  food?: number;
   endEnergy: number;
   endEnergyScale: number;
   poisonCost: number;
@@ -53,6 +54,7 @@ export interface CrowdTask {
   gamma: number; // per tick
   lambda: number; // per decision
   reward?: SurvivalReward; // SURVIVAL_REWARD when left out
+  everyTick?: boolean; // as PpoOptions.everyTick: the brain acts every tick on fresh input and only the sampled noise is held (as frozen bodies, t11Bench and Live act)
   bootstrap?: boolean; // a body alive at the time cap ends on V(s_T) instead of 0 (true by default; only a death is terminal)
 }
 
@@ -105,6 +107,7 @@ interface Body {
   held: Float64Array;
   n: number;
   bites: number; // poison bites already charged
+  eaten: number; // food bites already paid
   alive: boolean;
 }
 
@@ -143,12 +146,15 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const stride = sizes[0]! + 1;
       strides[grp.policy] = stride;
       cast.push({ ...m, genome: p.theta });
-      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, alive: true });
+      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, eaten: 0, alive: true });
     }
   }
   const critics = task.policies.map((p, i) => (strides[i] ? new Mlp([strides[i]!, p.criticHidden, 1]) : null));
   const stds = task.policies.map((p) => Float64Array.from(p.logStd, Math.exp));
   const rng = createRng(task.noiseSeed);
+  const everyTick = task.everyTick === true;
+  const tmpIn = everyTick ? new Float32Array(Math.max(1, ...strides)) : null; // the fresh input on ticks between samples
+  const food = w.food ?? 0;
 
   const kernels = config.eco.wasm ? (spareKernels ?? SenseKernels.create(config)) : null;
   spareKernels = null;
@@ -177,6 +183,8 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       learnersAlive--;
       if (w.poisonCost !== 0 && m.poisonBites > b.bites) b.rewards[b.n - 1]! -= w.poisonCost * (m.poisonBites - b.bites); // the lethal bite too
       b.bites = m.poisonBites;
+      if (food !== 0 && m.eaten > b.eaten) b.rewards[b.n - 1]! += food * (m.eaten - b.eaten); // food on the dying tick
+      b.eaten = m.eaten;
     }
   };
 
@@ -196,34 +204,45 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     for (const b of bodies) {
       if (!b.alive) continue;
       const held = b.held;
+      let u: Float64Array | null = null; // the brain's mean on this tick's input (every-tick mode and sample ticks)
       if (sample) {
-        // As playRollout's holdAction: the brain's mean plus std x eps, held for `repeat` ticks.
+        // As playRollout's holdAction (the brain's mean plus std x eps, held for `repeat` ticks) or with everyTick its holdNoise (only std x eps held).
         const stride = strides[b.policy]!;
         const at = b.n * stride;
         readInput(b, b.obs, at);
         b.obs[at + stride - 1] = 1 - t / ticks;
-        const u = nets[b.policy]!.forward(task.policies[b.policy]!.theta, b.obs, at);
+        u = nets[b.policy]!.forward(task.policies[b.policy]!.theta, b.obs, at);
         const std = stds[b.policy]!;
         const logStd = task.policies[b.policy]!.logStd;
         let lp = 0;
         for (let a = 0; a < ACTIONS; a++) {
           const eps = rng.normal();
           lp += -0.5 * eps * eps - logStd[a]! - 0.5 * LOG_2PI;
-          held[a] = u[a]! + std[a]! * eps;
-          b.z[b.n * ACTIONS + a] = held[a]!;
+          const x = u[a]! + std[a]! * eps;
+          held[a] = everyTick ? std[a]! * eps : x;
+          b.z[b.n * ACTIONS + a] = x;
         }
         b.logp[b.n++] = lp;
       }
       const c = b.m!.creature;
+      if (everyTick && !u) {
+        readInput(b, tmpIn!, 0);
+        u = nets[b.policy]!.forward(task.policies[b.policy]!.theta, tmpIn!, 0);
+      }
       const out = c.outputArray(f32);
       const o0 = viaKernels ? kernels!.outputAt(c) : 0;
-      for (let a = 0; a < ACTIONS; a++) out[o0 + a] = Math.tanh(held[a]!);
+      if (everyTick) for (let a = 0; a < ACTIONS; a++) out[o0 + a] = Math.tanh(u![a]! + held[a]!);
+      else for (let a = 0; a < ACTIONS; a++) out[o0 + a] = Math.tanh(held[a]!);
     }
     eco.finishTick();
     for (const b of bodies) {
       if (!b.alive) continue;
       const m = b.m!;
       b.rewards[b.n - 1]! += perTick;
+      if (food !== 0 && m.eaten > b.eaten) {
+        b.rewards[b.n - 1]! += food * (m.eaten - b.eaten);
+        b.eaten = m.eaten;
+      }
       if (w.poisonCost !== 0 && m.poisonBites > b.bites) {
         b.rewards[b.n - 1]! -= w.poisonCost * (m.poisonBites - b.bites);
         b.bites = m.poisonBites;

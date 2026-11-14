@@ -4,7 +4,11 @@ import type { EnvSpec, Learner } from "../../src/typescript/src/sim/rl/env.ts";
 import { playRollout } from "../../src/typescript/src/sim/rl/ppo.ts";
 import { SURVIVAL_REWARD, outlivedShare, playCrowd } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
 import type { CrowdGroup, CrowdTask, CrowdWorld } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
+import { buildWorld, configFor, draw } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
+import { loadLearners } from "../../src/typescript/src/t11Bench.ts";
 import { testRng } from "./helpers.ts";
+
+const FOUNDERS = new URL("../../src/typescript/public/live-founders.json", import.meta.url).pathname;
 
 // A small fixed env: low start energy so some bodies starve, stinging poison, bumps that kill. Rivals "self" mirror the learner's plan.
 const env: EnvSpec = {
@@ -30,11 +34,11 @@ function envWorld(seed: number, learners: number, wasm = true, e: EnvSpec = env)
 const task = (noiseSeed: number, extra: Partial<CrowdTask> = {}): CrowdTask => ({ noiseSeed, policies: [policy], repeat: 3, gamma: 0.9997, lambda: 0.995, ...extra });
 
 describe("playCrowd", () => {
-  it("with one learning body and the rest frozen, plays playRollout's samples", () => {
+  it.each([false, true])("with one learning body and the rest frozen, plays playRollout's samples (everyTick %s)", (everyTick) => {
     let died = 0;
     for (const seed of [5, 6, 7, 8]) {
-      const ref = playRollout(env, learner.plan, { env: 0, seed, noiseSeed: seed + 100, theta, critic, logStd, repeat: 3, poisonPenalty: 0, gamma: 0.995, lambda: 0.95, criticHidden: 16 }, null, {});
-      const out = playCrowd(envWorld(seed, 1), task(seed + 100, { gamma: 0.995, lambda: 0.95, bootstrap: false, reward: { ...SURVIVAL_REWARD, endEnergy: 0, poisonCost: 0 } }));
+      const ref = playRollout(env, learner.plan, { env: 0, seed, noiseSeed: seed + 100, theta, critic, logStd, repeat: 3, everyTick, poisonPenalty: 0, gamma: 0.995, lambda: 0.95, criticHidden: 16 }, null, {});
+      const out = playCrowd(envWorld(seed, 1), task(seed + 100, { everyTick, gamma: 0.995, lambda: 0.95, bootstrap: false, reward: { ...SURVIVAL_REWARD, endEnergy: 0, poisonCost: 0 } }));
       const r = out.rollouts[0]![0]!;
       expect(Array.from(r.obs)).toEqual(Array.from(ref.obs));
       expect(Array.from(r.z)).toEqual(Array.from(ref.z));
@@ -72,6 +76,38 @@ describe("playCrowd", () => {
     expect(poisoned).toBeGreaterThan(0);
     expect(dead).toBeGreaterThan(0);
     expect(alive).toBeGreaterThan(0);
+  });
+
+  it("adds the food reward per bite to the return, leaving the play unchanged", () => {
+    let bites = 0;
+    for (const seed of [21, 22]) {
+      const world = (): CrowdWorld => envWorld(seed, 5, true, { ...env, seconds: 15 });
+      const base = playCrowd(world(), task(seed, { everyTick: true }));
+      const fed = playCrowd(world(), task(seed, { everyTick: true, reward: { ...SURVIVAL_REWARD, food: 0.7 } }));
+      expect(fed.outcomes).toEqual(base.outcomes);
+      for (const r of fed.rollouts[0]!) {
+        const o = fed.outcomes[r.id]!;
+        expect(r.reward - base.rollouts[0]!.find((x) => x.id === r.id)!.reward).toBeCloseTo(0.7 * o.food, 9);
+        bites += o.food;
+      }
+    }
+    expect(bites).toBeGreaterThan(0);
+  });
+
+  // Oracle over these 12 worlds: 0.511 every-tick, 0.279 held, 0.448 for two frozen groups (the engine's own spread).
+  it("with everyTick, a near-deterministic main and a frozen copy of the same theta outlive each other about half the time", { timeout: 180_000 }, () => {
+    const founder = loadLearners("founder:oracle", FOUNDERS)[0]!.learner;
+    const sz = layerSizes(configFor(draw("plains", 1)), founder.plan);
+    const p = { theta: Float32Array.from(founder.genome), critic: randomGenome([sz[0]! + 1, 16, 1], testRng(5)), logStd: Float64Array.of(-20, -20), criticHidden: 16 };
+    let share = 0;
+    const N = 12;
+    for (let i = 0; i < N; i++) {
+      const d = draw((["plains", "famine", "brawl"] as const)[i % 3], 500 + i);
+      const half = Math.floor(d.crowd / 2);
+      const world = buildWorld(d, [{ name: "main", count: half, policy: 0, learner: founder }, { name: "copy", count: d.crowd - half, policy: null, learner: founder }]);
+      share += outlivedShare(playCrowd(world, { noiseSeed: 31 + i, policies: [p], repeat: 3, gamma: 0.9997, lambda: 0.995, everyTick: true }).outcomes, 0, 1).share / N;
+    }
+    expect(Math.abs(share - 0.5)).toBeLessThan(0.1);
   });
 
   it("gives the same output for the same seed, on the WASM and the JS path", () => {
