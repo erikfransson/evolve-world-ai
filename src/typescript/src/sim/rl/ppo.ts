@@ -40,6 +40,7 @@ export interface PpoOptions {
   sampleCap?: number; // most samples one update trains on, drawn evenly at random (deterministic per iteration) from the batch; 0 or unset: all
   batchedUpdate?: boolean; // the update runs a minibatch through the nets as matrices (mlpBatch.ts, bit-identical to the one-sample loops); on unless false
   returnNorm?: boolean; // the critic learns running-normalised returns (PopArt: its outputs stay in return units, so rollouts are unchanged); off by default
+  anchor?: number; // decoupled decay of the policy weights toward the start genome, per Adam step theta -= lr x anchor x (theta - start); 0 or unset: none
 }
 
 // gamma per tick for a horizon of about 3 300 ticks (110 s at 30 Hz), long enough to see starvation: PpoOptions.gamma = LONG_HORIZON_GAMMA.
@@ -413,7 +414,7 @@ export class Adam {
   private readonly m: Float64Array;
   private readonly v: Float64Array;
   private t = 0;
-  private readonly lr: number;
+  lr: number; // Ppo.setLrScale changes it during a run
 
   constructor(n: number, lr: number) {
     this.lr = lr;
@@ -611,6 +612,7 @@ export class Ppo {
   readonly theta: Float32Array; // the brain's genome
   readonly logStd: Float64Array;
   readonly options: PpoOptions; // repeat changes with setRepeat
+  private readonly start: Float32Array; // the genome the run started from (options.anchor)
   lastKl = 0; // mean approx KL of the last minibatch the last update looked at
   lastDiag: PpoDiag | null = null; // set after every update when options.diag
   private dgrad = { n: 0, critN: 0, klN: 0, pol: 0, crit: 0, clipped: 0, kl: 0, klMax: 0, clipSamples: 0, samples: 0, advMean: 0, advStd: 0, reward: 0 };
@@ -648,6 +650,7 @@ export class Ppo {
     this.library = library ?? {};
     this.options = { ...PPO_DEFAULTS, ...options };
     this.theta = Float32Array.from(learner.genome);
+    this.start = Float32Array.from(learner.genome);
     if (this.theta.length !== genomeLength(sizes)) throw new Error("genome does not fit the brain sizes");
     this.logStd = new Float64Array(ACTIONS).fill(Math.max(this.options.logStdMin ?? LOG_STD_RANGE[0], this.options.logStd)); // a floor above the start raises it before the first update
     this.seed = seed;
@@ -664,6 +667,13 @@ export class Ppo {
     this.stdAdam = new Adam(ACTIONS, this.options.lr);
     this.criticAdam = new Adam(this.critic.length, this.options.criticLr);
     if (this.options.sampleCap !== undefined && !(Number.isInteger(this.options.sampleCap) && this.options.sampleCap >= 0)) throw new Error("sampleCap must be a non-negative integer");
+  }
+
+  // Scales the policy and log-std Adam steps to options.lr x scale (an lr schedule; the critic keeps criticLr). Not saved: the caller sets it before each update.
+  setLrScale(scale: number): void {
+    if (!(Number.isFinite(scale) && scale > 0)) throw new Error("lr scale must be positive");
+    this.policyAdam.lr = this.options.lr * scale;
+    this.stdAdam.lr = this.options.lr * scale;
   }
 
   // Everything an update changes, so a run can stop and carry on later with identical results (opt-in, JSON safe).
@@ -998,6 +1008,10 @@ export class Ppo {
           this.dgrad.crit += rec.norm;
         }
         this.policyAdam.step(this.theta, gPol);
+        if (o.anchor) {
+          const k = this.policyAdam.lr * o.anchor;
+          for (let i = 0; i < this.theta.length; i++) this.theta[i]! -= k * (this.theta[i]! - this.start[i]!);
+        }
         this.stdAdam.step(this.logStd, gStd);
         this.criticAdam.step(cp, gCrit);
         if (this.criticN) {

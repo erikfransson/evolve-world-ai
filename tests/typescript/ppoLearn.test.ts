@@ -157,3 +157,28 @@ describe("computeGae", () => {
     expect(dead.adv[2]).toBeCloseTo(1 - 0.5, 12);
   });
 });
+
+describe("lr scale and anchor", () => {
+  const rollouts = playBatch(make({}));
+  const moved = (p: Ppo): number => Math.hypot(...Array.from(p.theta, (x, i) => x - learner.genome[i]!));
+  it("setLrScale shrinks the step and scale 1 changes nothing", () => {
+    const a = make({});
+    const one = make({});
+    const half = make({});
+    one.setLrScale(1);
+    half.setLrScale(0.25);
+    a.learn(rollouts);
+    one.learn(rollouts);
+    half.learn(rollouts);
+    expect(fingerprint(one)).toBe(fingerprint(a));
+    expect(moved(half)).toBeLessThan(0.5 * moved(a));
+  });
+  it("anchor 1/lr puts the weights back on the start after every step", () => {
+    const p = make({ lr: 0.01, anchor: 100 });
+    p.learn(rollouts);
+    expect(Array.from(p.theta)).toEqual(Array.from(learner.genome));
+    const free = make({ lr: 0.01 });
+    free.learn(rollouts);
+    expect(moved(free)).toBeGreaterThan(0);
+  });
+});
