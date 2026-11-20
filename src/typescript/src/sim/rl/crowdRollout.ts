@@ -46,6 +46,7 @@ export interface SurvivalReward {
   food?: number;
   energyPotential?: number;
   energyReward?: number;
+  kill?: number; // per kill (lethal bumps and hunts), a shaped term like food, 0 by default
   endEnergy: number;
   endEnergyScale: number;
   poisonCost: number;
@@ -113,6 +114,7 @@ interface Body {
   n: number;
   bites: number; // poison bites already charged
   eaten: number; // food bites already paid
+  killed: number; // kills already paid
   energy: number; // energy after the last tick, for the shaping term
   alive: boolean;
 }
@@ -152,7 +154,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const stride = sizes[0]! + 1;
       strides[grp.policy] = stride;
       cast.push({ ...m, genome: p.theta });
-      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, eaten: 0, energy: 0, alive: true });
+      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, eaten: 0, killed: 0, energy: 0, alive: true });
     }
   }
   const critics = task.policies.map((p, i) => (strides[i] ? new Mlp([strides[i]!, p.criticHidden, 1]) : null));
@@ -161,6 +163,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
   const everyTick = task.everyTick === true;
   const tmpIn = everyTick ? new Float32Array(Math.max(1, ...strides)) : null; // the fresh input on ticks between samples
   const food = w.food ?? 0;
+  const kill = w.kill ?? 0;
   const potential = w.energyPotential ?? 0;
   const energyReward = w.energyReward ?? 0;
 
@@ -196,6 +199,8 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       b.bites = m.poisonBites;
       if (food !== 0 && m.eaten > b.eaten) b.rewards[b.n - 1]! += food * (m.eaten - b.eaten); // food on the dying tick
       b.eaten = m.eaten;
+      if (kill !== 0 && m.kills + m.bumpKills > b.killed) b.rewards[b.n - 1]! += kill * (m.kills + m.bumpKills - b.killed);
+      b.killed = m.kills + m.bumpKills;
       if (potential !== 0 || energyReward !== 0) b.rewards[b.n - 1]! -= (potential + energyReward) * b.energy;
     }
   };
@@ -259,6 +264,10 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       if (food !== 0 && m.eaten > b.eaten) {
         b.rewards[b.n - 1]! += food * (m.eaten - b.eaten);
         b.eaten = m.eaten;
+      }
+      if (kill !== 0 && m.kills + m.bumpKills > b.killed) {
+        b.rewards[b.n - 1]! += kill * (m.kills + m.bumpKills - b.killed);
+        b.killed = m.kills + m.bumpKills;
       }
       if (w.poisonCost !== 0 && m.poisonBites > b.bites) {
         b.rewards[b.n - 1]! -= w.poisonCost * (m.poisonBites - b.bites);

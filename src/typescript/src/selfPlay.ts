@@ -4,7 +4,7 @@
 // Usage: node src/selfPlay.ts [--from founder:grazer | file:PATH | pool:N | design:ID] [--rounds 200] [--worlds 4] [--seed 1] [--regimes plains,famine,brawl]
 //        [--founders all|none|ID,ID] [--evolved FILE:REALM,FILE:REALM] [--evolved-per 2] [--single] [--crowd N] [--seconds S]
 //        [--gamma 0.9997] [--lambda 0.995] [--sample-cap 16384] [--return-norm] [--epochs 2] [--minibatch 256] [--lr 0.003] [--critic-lr 0.003] [--hidden 32]
-//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--eval-every 0 --eval-seeds 16 --best FILE] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
+//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--eval-every 0 --eval-seeds 16 --best FILE] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
 // --from as rlTrain (founder:ID is a name of public/live-founders.json). The league holds main (trained), the history snapshots and the --founders
 // (default all) and --evolved creatures as frozen members; --evolved reads the groups of a saveCreatures.ts output (the first --evolved-per of each realm).
 // --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
@@ -12,7 +12,7 @@
 // --every-tick 1 (default) has the main act every tick on fresh input with only the sampled noise held, as frozen members, t11Bench and Live act;
 // 0 holds the whole sampled action for 3 ticks (the first E1 runs). --food-reward W adds W per food bite to the survival reward (0 by default).
 // --energy-shaping K adds potential shaping on energy, K x the survival minutes the energy buys a still body (K x perMinute / (60 x STILL_UPKEEP) per unit).
-// --energy-reward K adds K x that per unit x (E' - E) per tick instead, a net-energy reward without the potential's holding tax. --poison-cost C is the reward cost per poison bite (0.15).
+// --energy-reward K adds K x that per unit x (E' - E) per tick instead, a net-energy reward without the potential's holding tax. --poison-cost C is the reward cost per poison bite (0.15). --kill-reward W adds W per kill (0 by default).
 // --crowd and --seconds override the drawn world's body count and episode length (tests, probes). --rounds is the target total over all chunks.
 // --state FILE resumes from FILE when it exists and saves there at the end (Ppo, league, rng, counters) and every 25 rounds; it refuses to resume
 // when the other settings differ. --ckpt 300,900 --ckpt-dir DIR writes DIR/<n>.json (a learner file for t11Bench) the first round the run's cumulative
@@ -65,7 +65,7 @@ export async function heldOutScore(l: Learner, seeds: number, threads: number): 
 }
 
 // The new options join the resume settings only when set, so states saved before they existed still resume.
-const OPTIONAL_DEFAULTS = { lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16 } as const;
+const OPTIONAL_DEFAULTS = { killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16 } as const;
 
 export interface SelfPlayOptions {
   from: string;
@@ -85,6 +85,7 @@ export interface SelfPlayOptions {
   returnNorm: boolean;
   everyTick: boolean;
   foodReward: number;
+  killReward: number;
   energyShaping: number;
   energyReward: number;
   poisonCost: number;
@@ -114,7 +115,7 @@ export interface SelfPlayOptions {
 
 export const DEFAULT_OPTIONS: SelfPlayOptions = {
   from: "founder:grazer", rounds: 200, worlds: 4, seed: 1, regimes: REGIMES, founders: "all", evolved: "", evolvedPer: 2, single: false, crowd: 0, seconds: 0,
-  gamma: LONG_HORIZON_GAMMA, lambda: 0.995, sampleCap: 16384, returnNorm: false, everyTick: true, foodReward: 0, energyShaping: 0, energyReward: 0, poisonCost: SURVIVAL_REWARD.poisonCost, epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, hidden: 32, entropy: 0,
+  gamma: LONG_HORIZON_GAMMA, lambda: 0.995, sampleCap: 16384, returnNorm: false, everyTick: true, foodReward: 0, killReward: 0, energyShaping: 0, energyReward: 0, poisonCost: SURVIVAL_REWARD.poisonCost, epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, hidden: 32, entropy: 0,
   lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, snapshotEvery: 250, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1,
 };
 
@@ -327,7 +328,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
         : [{ name: "main", count: main, policy: 0, learner: mainLearner }];
       counts.forEach((n, i) => groups.push({ name: lw.opponents[i]!, count: n, policy: null, learner: memberById(live, lw.opponents[i]!)!.learner! }));
       placeGroups(d, groups.map((g) => g.count)); // fails early on a bad split
-      jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.foodReward || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost ? { reward: { ...SURVIVAL_REWARD, poisonCost: o.poisonCost, food: o.foodReward, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
+      jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.foodReward || o.killReward || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost ? { reward: { ...SURVIVAL_REWARD, poisonCost: o.poisonCost, food: o.foodReward, kill: o.killReward, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
       meta.push({ regime, names: groups.map((g) => g.name), seconds: d.seconds });
     }
     const results = await pool.play(jobs);
@@ -402,7 +403,7 @@ function main(): Promise<void> {
       seed: { type: "string", default: "1" }, regimes: { type: "string", default: REGIMES.join(",") }, founders: { type: "string", default: "all" }, evolved: { type: "string", default: "" },
       "evolved-per": { type: "string", default: "2" }, single: { type: "boolean", default: false }, crowd: { type: "string", default: "0" }, seconds: { type: "string", default: "0" },
       gamma: { type: "string", default: String(DEFAULT_OPTIONS.gamma) }, lambda: { type: "string", default: String(DEFAULT_OPTIONS.lambda) }, "sample-cap": { type: "string", default: String(DEFAULT_OPTIONS.sampleCap) },
-      "return-norm": { type: "boolean", default: false }, "every-tick": { type: "string", default: "1" }, "food-reward": { type: "string", default: "0" }, "energy-shaping": { type: "string", default: "0" }, "energy-reward": { type: "string", default: "0" }, "poison-cost": { type: "string", default: String(SURVIVAL_REWARD.poisonCost) }, epochs: { type: "string", default: "2" }, minibatch: { type: "string", default: "256" }, lr: { type: "string", default: String(DEFAULT_OPTIONS.lr) },
+      "return-norm": { type: "boolean", default: false }, "every-tick": { type: "string", default: "1" }, "food-reward": { type: "string", default: "0" }, "kill-reward": { type: "string", default: "0" }, "energy-shaping": { type: "string", default: "0" }, "energy-reward": { type: "string", default: "0" }, "poison-cost": { type: "string", default: String(SURVIVAL_REWARD.poisonCost) }, epochs: { type: "string", default: "2" }, minibatch: { type: "string", default: "256" }, lr: { type: "string", default: String(DEFAULT_OPTIONS.lr) },
       "critic-lr": { type: "string", default: String(DEFAULT_OPTIONS.criticLr) }, hidden: { type: "string", default: "32" }, entropy: { type: "string", default: "0" },
       "lr-decay": { type: "string", default: "0" }, "lr-end": { type: "string", default: "1" }, anchor: { type: "string", default: "0" }, "eval-every": { type: "string", default: "0" }, "eval-seeds": { type: "string", default: "16" }, best: { type: "string" },
       "snapshot-every": { type: "string", default: "250" }, threads: { type: "string", default: "1" }, state: { type: "string" }, ckpt: { type: "string" }, "ckpt-dir": { type: "string" },
@@ -422,7 +423,7 @@ function main(): Promise<void> {
     from: values.from, rounds: positiveInt("rounds", values.rounds), worlds: positiveInt("worlds", values.worlds), seed: positiveInt("seed", values.seed, 0), regimes, founders: values.founders, evolved: values.evolved,
     evolvedPer: positiveInt("evolved-per", values["evolved-per"]), single: values.single, crowd: positiveInt("crowd", values.crowd, 0), seconds: finiteNumber("seconds", values.seconds, 0),
     gamma: finiteNumber("gamma", values.gamma, 0, 1), lambda: finiteNumber("lambda", values.lambda, 0, 1), sampleCap: positiveInt("sample-cap", values["sample-cap"], 0), returnNorm: values["return-norm"],
-    everyTick: values["every-tick"] === "1" ? true : values["every-tick"] === "0" ? false : fail(`--every-tick must be 0 or 1, got "${values["every-tick"]}"`), foodReward: finiteNumber("food-reward", values["food-reward"], 0), energyShaping: finiteNumber("energy-shaping", values["energy-shaping"], 0), energyReward: finiteNumber("energy-reward", values["energy-reward"], 0), poisonCost: finiteNumber("poison-cost", values["poison-cost"], 0),
+    everyTick: values["every-tick"] === "1" ? true : values["every-tick"] === "0" ? false : fail(`--every-tick must be 0 or 1, got "${values["every-tick"]}"`), foodReward: finiteNumber("food-reward", values["food-reward"], 0), killReward: finiteNumber("kill-reward", values["kill-reward"], 0), energyShaping: finiteNumber("energy-shaping", values["energy-shaping"], 0), energyReward: finiteNumber("energy-reward", values["energy-reward"], 0), poisonCost: finiteNumber("poison-cost", values["poison-cost"], 0),
     epochs: positiveInt("epochs", values.epochs), minibatch: positiveInt("minibatch", values.minibatch), lr: finiteNumber("lr", values.lr, Number.MIN_VALUE), criticLr: finiteNumber("critic-lr", values["critic-lr"], Number.MIN_VALUE),
     hidden: positiveInt("hidden", values.hidden), entropy: finiteNumber("entropy", values.entropy, 0),
     lrDecay: positiveInt("lr-decay", values["lr-decay"], 0), lrEnd: finiteNumber("lr-end", values["lr-end"], Number.MIN_VALUE, 1), anchor: finiteNumber("anchor", values.anchor, 0),
