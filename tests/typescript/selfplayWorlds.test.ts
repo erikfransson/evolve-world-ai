@@ -6,8 +6,8 @@ import { seasonFactor } from "../../src/typescript/src/sim/ecoConfig.ts";
 import { Ecosystem } from "../../src/typescript/src/sim/ecosystem.ts";
 import { parseFounders } from "../../src/typescript/src/live/founders.ts";
 import { terrainOf } from "../../src/typescript/src/sim/terrain.ts";
-import { BURN, GATE, LIVE_RULES, START_ENERGY_SHARE, STILL_UPKEEP, REGIMES, configFor, draw, buildWorld, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
-import { HIT_FOOD } from "../../src/typescript/src/sim/types.ts";
+import { ALL_REGIMES, BURN, EXPLORE, EXTRA_REGIMES, GATE, LIVE_RULES, PREDATION, START_ENERGY_SHARE, STILL_UPKEEP, REGIMES, configFor, draw, buildWorld, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
+import { HIT_FOOD, HIT_POISON } from "../../src/typescript/src/sim/types.ts";
 import { charger } from "../../src/typescript/src/sim/rl/env.ts";
 
 // Self-play worlds: Live rules kept equal to the server's, scarcity ratio, mud cap, placement and the regime gate.
@@ -149,4 +149,91 @@ describe("selfplayWorlds", () => {
     expect(row.pass).toBe(true);
     expect(playWorld(draw("plains", 1), [charger("ecosystem", 0)]).dead).toBe(1);
   }, 60_000);
+
+  // ---- T11-B behaviour regimes: ambush, explore, predation (opt in with --regimes; the eight above and regimeOf are unchanged) ----
+
+  const founders = (): { plan: ReturnType<typeof charger>["plan"]; genome: Float32Array }[] =>
+    parseFounders(JSON.parse(readFileSync(new URL("../../src/typescript/public/live-founders.json", import.meta.url), "utf8"))).map((f) => ({ plan: f.plan, genome: f.genome }));
+  const seeds8 = [1, 2, 3, 4, 5, 6, 7, 8];
+  const mean = (a: number[]): number => a.reduce((x, y) => x + y, 0) / a.length;
+  // mean over seeds of: lived share of a crowd of chargers at the given speed, and items eaten per body
+  const chargerStats = (regime: (typeof ALL_REGIMES)[number], speed: number): { life: number; food: number } => {
+    const rs = seeds8.map((seed) => playWorld(draw(regime, seed), [charger("ecosystem", speed)]));
+    return { life: mean(rs.map((r) => mean(r.lived))), food: mean(rs.map((r) => r.food)) };
+  };
+
+  it("the extra regimes stay out of the default mix and the first eight draws", () => {
+    expect(REGIMES.length).toBe(8);
+    expect(ALL_REGIMES).toEqual([...REGIMES, ...EXTRA_REGIMES]);
+    for (let s = 0; s < 400; s++) expect(REGIMES).toContain(regimeOf(s));
+    for (const r of EXTRA_REGIMES) { expect(draw(r, 5)).toEqual(draw(r, 5)); expect(configFor(draw(r, 5)).world.poisonDamage).toBe(50); }
+    for (const r of REGIMES) { expect(draw(r, 5).weak).toBeUndefined(); expect(configFor(draw(r, 5)).eco.killEnergy).toBe(LIVE_RULES.eco.killEnergy); }
+  });
+
+  // Gate, 8 seeds, shipped founders (measured while writing: still / straight / founders dead):
+  //   ambush    0.40 / 0.14 / 0.53 (6 seeds)
+  //   explore   0.41 / 0.19 / 0.62 (6 seeds)
+  //   predation 0.35 / 0.20 / 0.59
+  it.each(EXTRA_REGIMES)("%s passes the regime gate with the shipped founders", (regime) => {
+    const row = regimeGate(regime, founders(), seeds8);
+    expect(row.still).toBeLessThan(GATE.probeMax);
+    expect(row.straight).toBeLessThan(GATE.probeMax);
+    expect(row.foundersDead).toBeGreaterThanOrEqual(GATE.deadMin);
+    expect(row.foundersDead).toBeLessThanOrEqual(GATE.deadMax);
+    expect(row.pass).toBe(true);
+  }, 120_000);
+
+  // Ambush (approximated: one item at a time at random spots, little food at the start, cap 60% of the supply): blind scripted bodies, 8 seeds.
+  // Lived share: still 0.40, slow drift (thrust 0.15) 0.36, full-thrust cruiser 0.14. Food per body: still 0.02, drift 0.57, cruiser 0.57.
+  // So cruising burns out at 2.6x the drift's rate and finds no more food than drifting does (plains: drift 1.8, cruiser 2.1 items, life 0.47 / 0.19).
+  it("ambush: a slow drift outlives a full-thrust cruiser, which finds no more food", () => {
+    const slow = chargerStats("ambush", 0.15), cruise = chargerStats("ambush", 1);
+    expect(slow.life).toBeGreaterThan(2 * cruise.life);
+    expect(cruise.food).toBeLessThan(1.5 * slow.food);
+  }, 120_000);
+
+  // Explore: 3-4 patches of the whole food supply, no regrowth. The gate caps a blind cruiser's life (it burns 2x a still body), so the
+  // margin is food: items per body, still 0.05, drift 1.07, cruiser 1.48; lived share still 0.40, drift 0.36, cruiser 0.18.
+  it("explore: all food sits in a few patches, and a roaming body eats far more than a still one", () => {
+    for (const seed of seeds8) {
+      const w = draw("explore", seed);
+      const food = w.items!.filter((i) => i.kind === HIT_FOOD);
+      expect(food.length).toBe(w.food);
+      expect(w.items!.length - food.length).toBe(w.poison);
+      expect(w.regrow).toBe(0);
+      const R = EXPLORE.radius[1] * Math.min(...w.size);
+      // greedy grouping: every food item is within 2R of the first item of its patch, and there are at most 4 patches
+      const heads: { x: number; y: number }[] = [];
+      for (const f of food) if (!heads.some((h) => Math.hypot(h.x - f.x, h.y - f.y) <= 2 * R)) heads.push(f);
+      expect(heads.length).toBeLessThanOrEqual(EXPLORE.patches[1]);
+      for (let a = 0; a < heads.length; a++) for (let b = a + 1; b < heads.length; b++) expect(Math.hypot(heads[a]!.x - heads[b]!.x, heads[a]!.y - heads[b]!.y)).toBeGreaterThan(2 * R);
+      expect(food.every((f) => f.x > 0 && f.y > 0 && f.x < w.size[0] && f.y < w.size[1])).toBe(true);
+      expect(w.items!.filter((i) => i.kind === HIT_POISON).length).toBe(w.poison);
+    }
+    const still = chargerStats("explore", 0), cruise = chargerStats("explore", 1);
+    expect(cruise.food).toBeGreaterThan(5 * still.food);
+  }, 120_000);
+
+  // Predation: 30% of the bodies start at 30% of E0 and a kill pays PREDATION.killEnergy (60, Live 5), only in this regime.
+  // Shipped founders over 8 seeds: 0.98 kills per minute per world (the same worlds at Live kill energy are not run, the founders ignore energy);
+  // for scale, the same founders give 0.38 in plains and 0.52 in ambush (bumps only).
+  it("predation: weak bodies start low, kills pay more, and founders kill about once a minute", () => {
+    expect(PREDATION).toEqual({ lowShare: 0.3, lowEnergyShare: 0.3, killEnergy: 60 });
+    let weak = 0, total = 0;
+    for (const seed of seeds8) {
+      const w = draw("predation", seed);
+      expect(configFor(w).eco.killEnergy).toBe(PREDATION.killEnergy);
+      expect(w.lowEnergy).toBe(Math.round(w.energy * PREDATION.lowEnergyShare));
+      const cast = buildWorld(w, [{ name: "a", count: w.crowd, policy: null, learner: charger("ecosystem", 0) }]).cast;
+      expect(cast.map((m) => m.energy)).toEqual(Array.from({ length: w.crowd }, (_, k) => (w.weak!.includes(k) ? w.lowEnergy : w.energy)));
+      weak += w.weak!.length;
+      total += w.crowd;
+    }
+    expect(weak / total).toBeGreaterThan(0.15);
+    expect(weak / total).toBeLessThan(0.45);
+    expect(LIVE_RULES.eco.killEnergy).toBe(5);
+    const f = founders();
+    const kills = mean(seeds8.map((seed) => { const w = draw("predation", seed); return playWorld(w, f).kills / (w.seconds / 60); }));
+    expect(kills).toBeGreaterThan(0.5);
+  }, 120_000);
 });
