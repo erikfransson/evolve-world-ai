@@ -17,7 +17,7 @@ import type { CrowdGroup, CrowdWorld } from "./crowdRollout.ts";
 
 export const REGIMES = ["plains", "hub", "raid", "famine", "blight", "mire", "season", "brawl"] as const;
 // Behaviour-teaching regimes (T11-B). Not in REGIMES, so the default mix, regimeOf and every existing run keep their draws; ask for them with --regimes.
-export const EXTRA_REGIMES = ["ambush", "explore", "predation"] as const;
+export const EXTRA_REGIMES = ["ambush", "explore", "predation", "hunt"] as const;
 export const ALL_REGIMES = [...REGIMES, ...EXTRA_REGIMES] as const;
 export type Regime = (typeof ALL_REGIMES)[number];
 
@@ -53,11 +53,15 @@ export interface WorldDraw {
   placement: { mode: PlacementMode; clusterSize: number; clusterRadius: number };
   weak?: number[]; // predation: body indices that start at lowEnergy
   lowEnergy?: number; // predation: start energy of the weak bodies
+  prey?: number[]; // hunt: body indices that are still low-energy prey dummies (zero brain, no upkeep, never learners)
+  decoys?: number[]; // hunt: body indices that are still full-energy decoy dummies
 }
 
 // Predation knobs (training only, LIVE_RULES stays as is): the share of bodies that start weak, their start energy as a share of E0, and the
 // energy a kill pays on top of the victim's (Live: 5). Tune once the T11-A sensing audit says whether creatures can see others' energy.
 export const PREDATION = { lowShare: 0.3, lowEnergyShare: 0.3, killEnergy: 60 } as const;
+// Hunt knobs (training only): shares of the bodies that are still, zero-upkeep dummies (prey at low energy, decoys at full), their start energies and the kill payout.
+export const HUNT = { preyShare: 0.5, decoyShare: 0.2, preyEnergy: 20, decoyEnergy: 150, killEnergy: 60 } as const;
 // Explore knobs: rich patches (count, radius as a share of the short side). The patches never regrow.
 export const EXPLORE = { patches: [3, 4] as [number, number], radius: [0.05, 0.08] as [number, number] } as const;
 
@@ -103,6 +107,8 @@ const SPECS: Record<Regime, Spec> = {
   explore: { crowd: [10, 18], seconds: [150, 180], area: [250_000, 400_000], rho: [1.4, 2.0], startShare: 1, poisonPerFood: [0.1, 0.3], mode: "spread", patches: true },
   predation: { crowd: [12, 20], seconds: [120, 150], area: [30_000, 50_000], rho: [1.3, 1.7], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread",
     extra: (p) => { p.eco.killEnergy = PREDATION.killEnergy; } },
+  hunt: { crowd: [12, 20], seconds: [120, 150], area: [30_000, 50_000], rho: [0.65, 0.85], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread",
+    extra: (p) => { p.eco.killEnergy = HUNT.killEnergy; } },
 };
 
 export const SPEC_OF = (r: Regime): Readonly<Spec> => SPECS[r];
@@ -172,9 +178,15 @@ export function draw(regime: Regime, seed: number): WorldDraw {
     weak = [];
     for (let k = 0; k < crowd; k++) if (rng.next() < PREDATION.lowShare) weak.push(k);
   }
+  let prey: number[] | undefined, decoys: number[] | undefined;
+  if (regime === "hunt") { // drawn last, so nothing above changes; at least 2 bodies stay real
+    prey = []; decoys = [];
+    for (let k = 0; k < crowd; k++) { const u = rng.next(); if (u < HUNT.preyShare) prey.push(k); else if (u < HUNT.preyShare + HUNT.decoyShare) decoys.push(k); }
+    while (prey.length + decoys.length > crowd - 2) (decoys.length ? decoys : prey).pop();
+  }
   const clusterSize = s.raid ? rng.int(s.raid[1] - s.raid[0] + 1) + s.raid[0] : 0;
   return { regime, seed, size, crowd, seconds, energy, rho, food, regrow, poison, patch, items, placement: { mode: s.mode, clusterSize: Math.min(clusterSize, crowd - 1), clusterRadius: 60 },
-    ...(weak ? { weak, lowEnergy: Math.round(energy * PREDATION.lowEnergyShare) } : {}) };
+    ...(weak ? { weak, lowEnergy: Math.round(energy * PREDATION.lowEnergyShare) } : {}), ...(prey ? { prey, decoys } : {}) };
 }
 
 // Regime for an episode seed, equal weights.
@@ -222,17 +234,28 @@ export function placeGroups(w: WorldDraw, sizes: readonly number[]): Spot[][] {
 // Start energy of body k: E0, or lowEnergy for the weak bodies of a predation draw.
 export const startEnergy = (w: WorldDraw, k: number): number => (w.weak?.includes(k) ? w.lowEnergy! : w.energy);
 
+// The hunt dummies of a draw as body indices (below crowd, which a run may override) with their start energy, prey first, keeping at least 2 real bodies.
+export const dummiesOf = (w: WorldDraw): { k: number; energy: number }[] =>
+  [...(w.prey ?? []).map((k) => ({ k, energy: HUNT.preyEnergy })), ...(w.decoys ?? []).map((k) => ({ k, energy: HUNT.decoyEnergy }))].filter((d) => d.k < w.crowd).slice(0, Math.max(0, w.crowd - 2));
+
 // A group to play: the league member (name), its learner (plan and genome; a learning group's genome is replaced by its policy's theta),
 // and the policy index it trains (null for a frozen member).
 export interface GroupSpec extends CrowdGroup { learner: Learner }
 
-// The CrowdWorld of a draw (crowdRollout.ts): groups' counts must sum to w.crowd. Bodies are in group order, placed by placeGroups.
+// The CrowdWorld of a draw (crowdRollout.ts): groups' counts must sum to w.crowd minus the hunt dummies (all of w.crowd otherwise). Bodies are in group order, placed by placeGroups.
+// Hunt dummies follow as one last frozen group named DUMMY (zero genome, no upkeep): selfPlay keeps it out of every statistic and league row.
+export const DUMMY = "dummy";
 export function buildWorld(w: WorldDraw, groups: readonly GroupSpec[]): CrowdWorld {
   const config = configFor(w);
-  const spots = placeGroups(w, groups.map((g) => g.count));
+  const dummies = dummiesOf(w);
+  const spots = placeGroups(w, [...groups.map((g) => g.count), ...(dummies.length ? [dummies.length] : [])]);
   const hue = speciesList(config)[0]!.hue;
   const cast: CastMember[] = groups.flatMap((g, i) => spots[i]!.map((s) => ({ species: 0, plan: g.learner.plan, genome: g.learner.genome, x: s.x, y: s.y, heading: s.heading, hue: i === 0 ? 48 : hue < 0 ? 205 : hue, energy: 0 }))).map((m, k) => ({ ...m, energy: startEnergy(w, k) }));
-  return { config, cast, ...(w.items ? { items: w.items } : {}), seconds: w.seconds, groups: groups.map(({ name, count, policy }) => ({ name, count, policy })) };
+  if (dummies.length) {
+    const { plan, genome } = groups[0]!.learner;
+    cast.push(...spots[groups.length]!.map((s, j) => ({ species: 0, plan, genome: new Float32Array(genome.length), x: s.x, y: s.y, heading: s.heading, hue, energy: dummies[j]!.energy, upkeep: 0 })));
+  }
+  return { config, cast, ...(w.items ? { items: w.items } : {}), seconds: w.seconds, groups: [...groups.map(({ name, count, policy }) => ({ name, count, policy })), ...(dummies.length ? [{ name: DUMMY, count: dummies.length, policy: null }] : [])] };
 }
 
 // ---- regime gate (design section 4) ----
@@ -257,17 +280,24 @@ export function playWorld(w: WorldDraw, bodies: readonly Learner[], kernels?: Se
   const config = configFor(w);
   const spots = placeGroups(w, [w.crowd])[0]!;
   const hue = speciesList(config)[0]!.hue;
-  const cast: CastMember[] = spots.map((s, k) => ({ species: 0, plan: bodies[k % bodies.length]!.plan, genome: bodies[k % bodies.length]!.genome, x: s.x, y: s.y, heading: s.heading, hue: hue < 0 ? 205 : hue, energy: startEnergy(w, k) }));
+  const dummy = new Map(dummiesOf(w).map((d) => [d.k, d.energy]));
+  let real = 0; // real bodies take `bodies` round robin by their own count, so hunt dummies do not shift the mix
+  const cast: CastMember[] = spots.map((s, k) => {
+    const d = dummy.get(k);
+    const b = bodies[(d === undefined ? real++ : 0) % bodies.length]!;
+    return { species: 0, plan: b.plan, genome: d === undefined ? b.genome : new Float32Array(b.genome.length), x: s.x, y: s.y, heading: s.heading, hue: hue < 0 ? 205 : hue, energy: d ?? startEnergy(w, k), ...(d === undefined ? {} : { upkeep: 0 }) };
+  });
   const k = kernels ?? (config.eco.wasm ? SenseKernels.create(config) : null) ?? undefined;
   const eco = new Ecosystem(config, null, { cast, items: w.items ?? undefined, kernels: k });
   const ticks = Math.round(w.seconds / config.dt);
   const diedAt = new Array<number>(w.crowd).fill(ticks);
   let tick = 0;
   let eaten = 0;
-  eco.onDeath = (m) => { if (m.id < w.crowd) { diedAt[m.id] = tick; eaten += m.eaten; } };
+  eco.onDeath = (m) => { if (m.id < w.crowd && !dummy.has(m.id)) { diedAt[m.id] = tick; eaten += m.eaten; } };
   for (let t = 0; t < ticks; t++) { tick = t + 1; eco.step(); }
-  for (const m of eco.members) if (m.id < w.crowd) eaten += m.eaten;
-  return { lived: diedAt.map((d) => d / ticks), dead: diedAt.filter((d) => d < ticks).length / w.crowd, kills: eco.kills, food: eaten / w.crowd };
+  for (const m of eco.members) if (m.id < w.crowd && !dummy.has(m.id)) eaten += m.eaten;
+  const liveDied = diedAt.filter((_, i) => !dummy.has(i)); // a dummy killed in play keeps diedAt = ticks: it is left out of every stat
+  return { lived: liveDied.map((d) => d / ticks), dead: liveDied.filter((d) => d < ticks).length / liveDied.length, kills: eco.kills, food: eaten / liveDied.length };
 }
 
 const mean = (a: readonly number[]): number => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);

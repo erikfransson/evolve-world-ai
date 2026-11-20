@@ -43,7 +43,7 @@ import { LONG_HORIZON_GAMMA, Ppo } from "./sim/rl/ppo.ts";
 import type { PpoOptions } from "./sim/rl/ppo.ts";
 import { assertSameSettings } from "./sim/rl/resume.ts";
 import { HELD_BASE } from "./sim/rl/trainer.ts";
-import { ALL_REGIMES, REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, placeGroups } from "./sim/rl/selfplayWorlds.ts";
+import { ALL_REGIMES, DUMMY, REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, dummiesOf, placeGroups } from "./sim/rl/selfplayWorlds.ts";
 import type { GroupSpec, Regime } from "./sim/rl/selfplayWorlds.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
 import { foundersEnvs, foundersScores, loadLearners, scoreEnvs } from "./t11Bench.ts";
@@ -321,7 +321,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       const d = { ...w, crowd, seconds: o.seconds > 0 ? o.seconds : w.seconds };
       const lw = drawWorld(live, () => rng.next());
       if (lw.kind !== "main") throw new Error("exploiter worlds are not trained yet");
-      const { main, counts } = splitBodies(crowd, lw.selfShare, lw.opponents);
+      const { main, counts } = splitBodies(crowd - dummiesOf(d).length, lw.selfShare, lw.opponents); // hunt dummies are not league bodies
       const mainLearner = memberById(live, "main")!.learner!;
       const groups: GroupSpec[] = o.single
         ? [{ name: "main", count: 1, policy: 0, learner: mainLearner }, ...(main > 1 ? [{ name: "main", count: main - 1, policy: 0, learner: mainLearner }] : [])]
@@ -346,6 +346,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       const learning = new Set(kept.map((b) => b.id));
       for (const b of r.outcomes) {
         const name = m.names[b.group]!;
+        if (name === DUMMY) continue; // hunt dummies: no league row, no stats
         rows.push({ member: name, life: b.life });
         if (name === "main") {
           lives.push(b.life);
