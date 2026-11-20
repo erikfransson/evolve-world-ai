@@ -1,0 +1,140 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parseFounders } from "../../src/typescript/src/live/founders.ts";
+import { withFounders } from "../../src/typescript/src/sim/rl/library.ts";
+import { serialiseLearner } from "../../src/typescript/src/sim/rl/library.ts";
+import { REGIMES } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
+import { createLeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
+import { SELFPLAY_PRESETS } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
+import type { SelfPlayOut } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
+import { SelfPlayRun, coreOptions } from "../../src/typescript/src/worker/selfPlayRun.ts";
+import type { Assets, Start } from "../../src/typescript/src/worker/selfPlayRun.ts";
+
+const founders = parseFounders(JSON.parse(readFileSync(fileURLToPath(new URL("../../src/typescript/public/live-founders.json", import.meta.url)), "utf8")));
+const assets: Assets = { pool: null, library: withFounders({}, founders), founders };
+const grazer = founders.find((f) => f.id === "grazer")!;
+
+// Tiny worlds (6 bodies, 6 s, plains) and a one-seed held-out check, so a round takes a moment.
+const startOf = (over: Partial<Start> = {}): Start => ({
+  type: "start",
+  learner: serialiseLearner({ plan: grazer.plan, genome: Float32Array.from(grazer.genome) }),
+  from: "founder grazer",
+  settings: { regimes: ["plains"], worlds: 2, crowd: 6, seconds: 6, epochs: 1 },
+  leagueFounders: true,
+  seed: 1,
+  rounds: 3,
+  heldEvery: 2,
+  heldSeeds: 1,
+  poolUrl: "",
+  libraryUrl: "",
+  foundersUrl: "",
+  ...over,
+});
+const make = (start: Start, out: SelfPlayOut[]): SelfPlayRun => new SelfPlayRun(start, assets, createLeaguePool(1), (m) => out.push(m));
+const types = (out: SelfPlayOut[]): string[] => out.map((m) => m.type);
+// The ready message of a run that is stopped at once.
+async function ready(over: Partial<Start>): Promise<Extract<SelfPlayOut, { type: "ready" }>> {
+  const out: SelfPlayOut[] = [];
+  const run = make(startOf({ rounds: 1, heldEvery: 100, ...over }), out);
+  run.stop();
+  await run.run();
+  return out[0] as Extract<SelfPlayOut, { type: "ready" }>;
+}
+const tick = (ms = 0): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+describe("SelfPlayRun", () => {
+  it("runs the rounds: ready, the start as best, rounds, held-out checks, league rows, the latest learner, done", async () => {
+    const out: SelfPlayOut[] = [];
+    await make(startOf(), out).run();
+    expect(types(out).slice(0, 2)).toEqual(["ready", "learner"]);
+    expect(out.filter((m) => m.type === "round").map((m) => m.type === "round" && m.log.round)).toEqual([1, 2, 3]);
+    expect(out.filter((m) => m.type === "held").map((m) => m.type === "held" && m.round)).toEqual([2]); // every 2nd round
+    expect(types(out).slice(-2)).toEqual(["learner", "done"]);
+    const last = out[out.length - 2]!;
+    expect(last.type === "learner" && last.which === "latest" && last.round === 3).toBe(true);
+    const ready = out[0]!;
+    expect(ready.type === "ready" && ready.members).toBeGreaterThan(1); // main and the founders
+    const log = out.find((m) => m.type === "round");
+    expect(log?.type === "round" && Number.isFinite(log.log.mainLifeShare) && Number.isFinite(log.log.foodPerMin) && log.log.samples > 0).toBe(true);
+  }, 240_000);
+
+  it("keeps a best learner only when the held-out survival improves on the best so far", async () => {
+    const out: SelfPlayOut[] = [];
+    await make(startOf({ rounds: 4, heldEvery: 1 }), out).run();
+    let best = (out[0] as Extract<SelfPlayOut, { type: "ready" }>).held.survival;
+    let seen = 0;
+    out.forEach((m, i) => {
+      if (m.type !== "held") return;
+      expect(m.best).toBe(m.score.survival > best);
+      const next = out[i + 1]!;
+      expect(next.type === "learner" && next.which === "best").toBe(m.best);
+      if (m.best) best = m.score.survival;
+      seen++;
+    });
+    expect(seen).toBe(4);
+  }, 300_000);
+
+  it("stops after the round in progress with the latest learner, also from a pause", async () => {
+    const out: SelfPlayOut[] = [];
+    const run = make(startOf({ rounds: 0, heldEvery: 100 }), out);
+    const done = run.run();
+    while (!out.some((m) => m.type === "round")) await tick(5);
+    run.stop();
+    await done;
+    expect(types(out).slice(-2)).toEqual(["learner", "done"]);
+    expect(out.filter((m) => m.type === "round").length).toBeLessThanOrEqual(2);
+
+    const out2: SelfPlayOut[] = [];
+    const paused = make(startOf({ rounds: 0, heldEvery: 100 }), out2);
+    paused.pause();
+    const done2 = paused.run();
+    await tick(50);
+    paused.stop();
+    await done2;
+    expect(types(out2).slice(-1)).toEqual(["done"]);
+    expect(out2.some((m) => m.type === "round")).toBe(false);
+  }, 240_000);
+
+  it("holds still while paused and goes on after resume", async () => {
+    const out: SelfPlayOut[] = [];
+    const run = make(startOf({ rounds: 3, heldEvery: 100 }), out);
+    const done = run.run();
+    while (!out.some((m) => m.type === "round")) await tick(5);
+    run.pause();
+    await tick(300); // lets a round already in flight end
+    const rounds = (): number => out.filter((m) => m.type === "round").length;
+    const held = rounds();
+    await tick(300);
+    expect(rounds()).toBe(held);
+    expect(types(out)).not.toContain("done");
+    run.resume();
+    await done;
+    expect(rounds()).toBe(3);
+  }, 240_000);
+
+  it("leagueFounders off leaves the founders out of the league; a bad start genome is an error", async () => {
+    const out: SelfPlayOut[] = [];
+    const withFounders = (await ready({})).members;
+    await make(startOf({ rounds: 1, heldEvery: 100, leagueFounders: false }), out).run();
+    expect((out[0] as Extract<SelfPlayOut, { type: "ready" }>).members).toBe(withFounders - founders.length);
+    const bad = startOf();
+    bad.learner = { ...bad.learner, genome: bad.learner.genome.slice(1) };
+    await expect(make(bad, []).run()).rejects.toThrow(/does not fit/);
+  }, 240_000);
+});
+
+describe("coreOptions", () => {
+  it("keeps every setting within its range and falls back for bad values", () => {
+    const o = coreOptions({ regimes: ["nope" as never], worlds: 1e9, lr: -1, epochs: NaN, gamma: 2, foodReward: -3, crowd: 1e6, seconds: -4 }, -5);
+    expect(o.regimes).toEqual(REGIMES);
+    expect(o).toMatchObject({ worlds: 16, lr: 1e-5, epochs: 4, gamma: 0.9999, foodReward: 0, crowd: 60, seconds: 0, seed: 0 });
+    expect(coreOptions({ regimes: ["famine", "plains"] }, 7).regimes).toEqual(["plains", "famine"]); // in REGIMES order
+  });
+
+  it("the presets are G8 and its gentle variant, and sit within the ranges", () => {
+    const [rec, gentle] = SELFPLAY_PRESETS;
+    expect(rec!.settings).toMatchObject({ lr: 3e-3, epochs: 4, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3 });
+    expect(gentle!.settings).toMatchObject({ lr: 1e-3, epochs: 2 });
+    for (const p of SELFPLAY_PRESETS) expect(coreOptions({ ...p.settings, regimes: [...REGIMES] }, 1)).toMatchObject(p.settings);
+  });
+});

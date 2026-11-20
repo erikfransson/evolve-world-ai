@@ -797,6 +797,21 @@ function showTab(id: string): void {
 tabs.forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab!)));
 showTab("settings");
 
+// Page sections: RL training, and Self-play, which loads on first use so the training page starts as before.
+const modes = document.querySelectorAll<HTMLButtonElement>(".mode-tabs [data-mode]");
+let selfPlay: Promise<{ show(): void }> | undefined;
+function showMode(id: string): void {
+  for (const t of modes) {
+    const on = t.dataset.mode === id;
+    t.setAttribute("aria-selected", String(on));
+    $(t.dataset.mode!).hidden = !on;
+  }
+  if (id !== "spPage") return;
+  if (selfPlay) void selfPlay.then((s) => s.show());
+  else selfPlay = import("./ui/selfplayTab.ts").then((m) => m.initSelfPlayTab({ pool: POOL_URL, founders: FOUNDERS_URL, library: LIBRARY_URL }, fillSaved));
+}
+modes.forEach((t) => t.addEventListener("click", () => showMode(t.dataset.mode!)));
+
 initTooltips($("tooltip"));
 bindGentle($<HTMLInputElement>("gentle"), (on) => send({ type: "gentle", on }));
 designForm.fill(DEFAULT_DESIGN);
