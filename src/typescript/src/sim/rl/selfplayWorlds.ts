@@ -253,7 +253,7 @@ export function buildWorld(w: WorldDraw, groups: readonly GroupSpec[]): CrowdWor
   const cast: CastMember[] = groups.flatMap((g, i) => spots[i]!.map((s) => ({ species: 0, plan: g.learner.plan, genome: g.learner.genome, x: s.x, y: s.y, heading: s.heading, hue: i === 0 ? 48 : hue < 0 ? 205 : hue, energy: 0 }))).map((m, k) => ({ ...m, energy: startEnergy(w, k) }));
   if (dummies.length) {
     const { plan, genome } = groups[0]!.learner;
-    cast.push(...spots[groups.length]!.map((s, j) => ({ species: 0, plan, genome: new Float32Array(genome.length), x: s.x, y: s.y, heading: s.heading, hue, energy: dummies[j]!.energy, upkeep: 0 })));
+    cast.push(...spots[groups.length]!.map((s, j) => ({ species: 0, plan, genome: new Float32Array(genome.length), x: s.x, y: s.y, heading: s.heading, hue: hue < 0 ? 205 : hue, energy: dummies[j]!.energy, upkeep: 0 })));
   }
   return { config, cast, ...(w.items ? { items: w.items } : {}), seconds: w.seconds, groups: [...groups.map(({ name, count, policy }) => ({ name, count, policy })), ...(dummies.length ? [{ name: DUMMY, count: dummies.length, policy: null }] : [])] };
 }
