@@ -9,10 +9,10 @@ import type { CreatureFile } from "../sim/rl/creatureFile.ts";
 import { serialiseLearner } from "../sim/rl/library.ts";
 import type { Regime } from "../sim/rl/selfplayWorlds.ts";
 import { planUpkeep } from "../sim/sensors.ts";
-import { configFor, draw } from "../sim/rl/selfplayWorlds.ts";
+import { ALL_REGIMES, configFor, draw } from "../sim/rl/selfplayWorlds.ts";
 import { SELFPLAY_PRESETS, HELD_SEEDS_DEFAULT } from "../worker/selfPlayProtocol.ts";
 import type { SelfPlayIn, SelfPlayOut } from "../worker/selfPlayProtocol.ts";
-import { ALL_REGIMES, DEFAULT_SELFPLAY, REGIME_TEXT, SELFPLAY_FORM, matchPreset, presetConfig, settingsOf } from "./selfplayForm.ts";
+import { DEFAULT_REGIMES, DEFAULT_SELFPLAY, PREDATION_KILL, REGIME_TEXT, SELFPLAY_FORM, matchPreset, presetConfig, settingsOf } from "./selfplayForm.ts";
 import { Chart } from "./selfplayChart.ts";
 import { applyOut, curves, emptyView, heldChange, opponentMix, worldMix } from "./selfplayState.ts";
 import type { SelfPlayStatus, SelfPlayView } from "./selfplayState.ts";
@@ -47,7 +47,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
   let pool: PoolEntry[] = [];
   let favourites: CreatureFile[] = [];
   let imported: CreatureFile | null = null;
-  let regimes = new Set<Regime>(ALL_REGIMES);
+  let regimes = new Set<Regime>(DEFAULT_REGIMES);
   let run: { from: string; regimes: Regime[]; rounds: number } | null = null;
   const form = buildForm($("spForm"), SELFPLAY_FORM);
   const charts = { share: new Chart($<HTMLCanvasElement>("spChartShare")), food: new Chart($<HTMLCanvasElement>("spChartFood")), poison: new Chart($<HTMLCanvasElement>("spChartPoison")), kills: new Chart($<HTMLCanvasElement>("spChartKills")) };
@@ -130,7 +130,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
   for (const id of ALL_REGIMES) {
     const label = document.createElement("label");
     label.className = "sp-regime";
-    const cb = Object.assign(document.createElement("input"), { type: "checkbox", checked: true, value: id });
+    const cb = Object.assign(document.createElement("input"), { type: "checkbox", checked: DEFAULT_REGIMES.includes(id), value: id });
     const name = Object.assign(document.createElement("b"), { textContent: REGIME_TEXT[id].name });
     const text = Object.assign(document.createElement("small"), { textContent: REGIME_TEXT[id].text });
     label.append(cb, name, text);
@@ -140,7 +140,12 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     regimes = new Set([...box.querySelectorAll<HTMLInputElement>("input")].filter((c) => c.checked).map((c) => c.value as Regime));
     $("spRegimeCount").textContent = `${regimes.size} of ${ALL_REGIMES.length}`;
     $("spRegimeCount").classList.toggle("warn", regimes.size === 0);
+    showKillHint();
     showStart();
+  };
+  // Predation worlds pay a kill 60 energy, which teaches little without a kill bonus.
+  const showKillHint = (): void => {
+    $("spKillHint").hidden = !(regimes.has("predation") && form.read().killReward === 0);
   };
   const setAll = (on: boolean): void => {
     box.querySelectorAll<HTMLInputElement>("input").forEach((c) => (c.checked = on));
@@ -148,6 +153,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
   };
 
   function showPreset(): void {
+    showKillHint();
     const id = matchPreset(form.read());
     document.querySelectorAll<HTMLInputElement>("input[name=spPreset]").forEach((r) => (r.checked = r.value === id));
     $("spPresetDesc").textContent = SELFPLAY_PRESETS.find((p) => p.id === id)?.description ?? "Custom settings.";
@@ -361,6 +367,10 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
   $("spSaveBrowser").addEventListener("click", saveBrowser);
   box.addEventListener("change", syncRegimes);
   $("spRegimesAll").addEventListener("click", () => setAll(true));
+  $("spKillSet").addEventListener("click", () => {
+    form.fill({ ...form.read(), killReward: PREDATION_KILL });
+    showPreset();
+  });
   $("spRegimesNone").addEventListener("click", () => setAll(false));
   $("spImportFile").addEventListener("change", () => void importFile());
   $("spPoolEntry").addEventListener("change", showStart);

@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import { parseFounders } from "../../src/typescript/src/live/founders.ts";
 import { withFounders } from "../../src/typescript/src/sim/rl/library.ts";
 import { serialiseLearner } from "../../src/typescript/src/sim/rl/library.ts";
+import { EVAL_SEED_OFFSET, foundersEnvs, foundersScores, heldScore } from "../../src/typescript/src/sim/rl/heldScore.ts";
+import { scoreEnvs } from "../../src/typescript/src/t11Bench.ts";
 import { REGIMES } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
 import { createLeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
 import { SELFPLAY_PRESETS } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
@@ -125,10 +127,11 @@ describe("SelfPlayRun", () => {
 
 describe("coreOptions", () => {
   it("keeps every setting within its range and falls back for bad values", () => {
-    const o = coreOptions({ regimes: ["nope" as never], worlds: 1e9, lr: -1, epochs: NaN, gamma: 2, foodReward: -3, crowd: 1e6, seconds: -4 }, -5);
+    const o = coreOptions({ regimes: ["nope" as never], worlds: 1e9, lr: -1, epochs: NaN, gamma: 2, foodReward: -3, crowd: 1e6, seconds: -4, killReward: 99 }, -5);
     expect(o.regimes).toEqual(REGIMES);
-    expect(o).toMatchObject({ worlds: 16, lr: 1e-5, epochs: 4, gamma: 0.9999, foodReward: 0, crowd: 60, seconds: 0, seed: 0 });
+    expect(o).toMatchObject({ worlds: 16, lr: 1e-5, epochs: 4, gamma: 0.9999, foodReward: 0, killReward: 5, crowd: 60, seconds: 0, seed: 0 });
     expect(coreOptions({ regimes: ["famine", "plains"] }, 7).regimes).toEqual(["plains", "famine"]); // in REGIMES order
+    expect(coreOptions({ regimes: ["predation", "plains"], killReward: 0.36 }, 7)).toMatchObject({ regimes: ["plains", "predation"], killReward: 0.36 }); // the extra world types are allowed
   });
 
   it("the presets are G8 and its gentle variant, and sit within the ranges", () => {
@@ -137,4 +140,13 @@ describe("coreOptions", () => {
     expect(gentle!.settings).toMatchObject({ lr: 1e-3, epochs: 2 });
     for (const p of SELFPLAY_PRESETS) expect(coreOptions({ ...p.settings, regimes: [...REGIMES] }, 1)).toMatchObject(p.settings);
   });
+});
+
+describe("heldScore", () => {
+  it("is the measure selfPlay --eval-every and t11Bench score, on this thread", async () => {
+    const l = { plan: grazer.plan, genome: Float32Array.from(grazer.genome) };
+    const envs = foundersEnvs();
+    const [g] = await scoreEnvs([l], envs, 1, 1, null, {}, EVAL_SEED_OFFSET);
+    expect(heldScore(l, 1, null, {})).toEqual(foundersScores(g!, envs));
+  }, 120_000);
 });

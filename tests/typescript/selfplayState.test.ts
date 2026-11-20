@@ -9,7 +9,7 @@ const learner = (n: number) => ({ plan, genome: [n] });
 const score = (survival: number) => ({ survival, foodPerMin: survival * 10, poisonPerMin: 1 });
 const log = (round: number, over: Partial<RoundLog> = {}): RoundLog => ({
   round, updates: round, worlds: 2, samples: 10, bodies: 4, mainLife: 50, mainLifeShare: 0.5 + round / 100, learnLife: 50, food: 2, foodPerMin: 3, killsPerMin: 0.1, poisonPerMin: 0.4, poison: 1,
-  regimes: { plains: 1, famine: 1 }, opponents: { "founder:grazer": 3, h250: 1 }, train: 1, kl: 0, forgetting: 0, cycling: 0, snapshot: null, cpu: 0, wall: 2, ...over,
+  regimes: { plains: 1, famine: 1 }, opponents: { "founder:grazer": 3, h250: 1 }, train: 1, kl: 0, thrust: 0, brake: 0, lr: 0.003, logStd: [0, 0], explainedVar: 0, clipFrac: 0, gradNorm: 0, saturated: [0], thetaNorm: 1, learnSec: 0, forgetting: 0, cycling: 0, snapshot: null, cpu: 0, wall: 2, ...over,
 });
 
 describe("applyOut", () => {
@@ -89,7 +89,10 @@ describe("the form", () => {
   it("sends the preset's own gamma and lambda with the form's values and the ticked world types", () => {
     const s = settingsOf({ ...DEFAULT_SELFPLAY, lr: 2e-3 }, ["plains", "famine"], null);
     expect(s).toMatchObject({ regimes: ["plains", "famine"], lr: 2e-3, gamma: 0.995, lambda: 0.95, epochs: 4 });
-    expect(settingsOf(presetConfig("gentle"), ["brawl"], "gentle")).toMatchObject({ epochs: 2, lr: 1e-3 });
+    expect(settingsOf(presetConfig("gentle"), ["brawl"], "gentle")).toMatchObject({ epochs: 2, lr: 1e-3, killReward: 0 });
+    expect(settingsOf({ ...DEFAULT_SELFPLAY, killReward: 0.36 }, ["predation"], null).killReward).toBe(0.36);
+    expect(matchPreset({ ...DEFAULT_SELFPLAY, killReward: 0.36 })).toBe("recommended"); // the kill bonus is not part of a preset
+    expect(presetConfig("gentle", { ...DEFAULT_SELFPLAY, killReward: 0.36 }).killReward).toBe(0.36);
   });
 
   it("has a field for every config value and ids the Arena's own forms do not use", () => {

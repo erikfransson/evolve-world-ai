@@ -2,12 +2,11 @@ import type { Founder } from "../live/founders.ts";
 import type { PoolEntry } from "../sim/seedPool.ts";
 import type { Library } from "../sim/rl/env.ts";
 import { foundersEnvs, heldScore } from "../sim/rl/heldScore.ts";
-import type { HeldScore } from "../sim/rl/heldScore.ts";
 import { missingFounders, serialiseLearner } from "../sim/rl/library.ts";
 import { standings } from "../sim/rl/league.ts";
 import { CORE_DEFAULTS, SelfPlayCore } from "../sim/rl/selfplayCore.ts";
 import type { CoreOptions, CrowdPool, FixedMember } from "../sim/rl/selfplayCore.ts";
-import { REGIMES } from "../sim/rl/selfplayWorlds.ts";
+import { ALL_REGIMES, REGIMES } from "../sim/rl/selfplayWorlds.ts";
 import { Pacer, gentleController } from "./pacer.ts";
 import type { DutyController } from "./pacer.ts";
 import { HELD_EVERY_DEFAULT, HELD_SEEDS_DEFAULT } from "./selfPlayProtocol.ts";
@@ -32,7 +31,7 @@ const clamp = (v: unknown, lo: number, hi: number, fallback: number): number => 
 // The tab's settings kept within the form's ranges, so a bad message cannot stall or blow up training.
 export function coreOptions(s: SelfPlaySettings, seed: number): CoreOptions {
   const d = CORE_DEFAULTS;
-  const regimes = REGIMES.filter((r) => s.regimes?.includes(r));
+  const regimes = ALL_REGIMES.filter((r) => s.regimes?.includes(r));
   return {
     ...d,
     seed: Math.floor(clamp(seed, 0, 0x7fffffff, 1)),
@@ -44,6 +43,7 @@ export function coreOptions(s: SelfPlaySettings, seed: number): CoreOptions {
     gamma: clamp(s.gamma, 0.9, 0.9999, 0.995),
     lambda: clamp(s.lambda, 0.5, 1, 0.95),
     foodReward: clamp(s.foodReward, 0, 5, 0),
+    killReward: clamp(s.killReward, 0, 5, 0),
     poisonCost: clamp(s.poisonCost, 0, 5, d.poisonCost),
     snapshotEvery: Math.round(clamp(s.snapshotEvery, 10, 5000, d.snapshotEvery)),
     entropy: clamp(s.entropy, 0, 0.1, 0),
@@ -107,16 +107,16 @@ export class SelfPlayRun {
 
   private async loop(): Promise<void> {
     const { learner, settings, seed, rounds } = this.start;
-    const heldEvery = Math.round(clamp(this.start.heldEvery, 1, 1000, HELD_EVERY_DEFAULT));
-    const heldSeeds = Math.round(clamp(this.start.heldSeeds, 1, 32, HELD_SEEDS_DEFAULT));
+    const evalEvery = Math.round(clamp(this.start.heldEvery, 1, 1000, HELD_EVERY_DEFAULT));
+    const evalSeeds = Math.round(clamp(this.start.heldSeeds, 1, 32, HELD_SEEDS_DEFAULT));
     const startLearner = { plan: learner.plan, genome: Float32Array.from(learner.genome) };
-    const core = new SelfPlayCore(coreOptions(settings, seed), startLearner, this.fixed(), this.pool);
-    const score = (l = core.learner()): HeldScore => heldScore(l, heldSeeds, this.assets.pool, this.assets.library);
-    const missing = missingFounders(foundersEnvs(), this.assets.library);
+    const { pool, library } = this.assets;
+    // The core's held-out check (every evalEvery rounds, one update each), scored on this thread.
+    const core = new SelfPlayCore({ ...coreOptions(settings, seed), evalEvery, evalSeeds }, startLearner, this.fixed(), this.pool, { score: async (l, n) => heldScore(l, n, pool, library) });
+    const missing = missingFounders(foundersEnvs().map((e) => e.env), library);
     if (missing.length) this.post({ type: "note", message: `The Live founders did not load, so ${missing.map((k) => k.slice(8)).join(", ")} rivals in the held-out check are random creatures.` });
-    const startScore = score(startLearner);
-    let best = startScore;
-    this.post({ type: "ready", held: startScore, members: core.league.members.length, poolMissing: this.assets.pool === null, foundersMissing: this.assets.founders.length === 0 });
+    const startScore = (await core.check()).heldOut; // the start is the first best
+    this.post({ type: "ready", held: startScore, members: core.league.members.length, poolMissing: pool === null, foundersMissing: this.assets.founders.length === 0 });
     this.post({ type: "learner", round: 0, which: "best", learner: serialiseLearner(startLearner) });
     const limit = Math.max(0, Math.floor(rounds));
     while (!this.stopped && (limit === 0 || core.round < limit)) {
@@ -127,12 +127,9 @@ export class SelfPlayRun {
       const log = await core.play();
       this.post({ type: "round", log });
       if (log.snapshot || log.round % LEAGUE_EVERY === 0) this.postLeague(core, log.round);
-      if (log.round % heldEvery === 0) {
-        const s = score();
-        const better = s.survival > best.survival;
-        if (better) best = s;
-        this.post({ type: "held", round: log.round, score: s, best: better });
-        if (better) this.post({ type: "learner", round: log.round, which: "best", learner: serialiseLearner(core.learner()) });
+      if (log.heldOut) {
+        this.post({ type: "held", round: log.round, score: log.heldOut, best: log.best === true });
+        if (log.best) this.post({ type: "learner", round: log.round, which: "best", learner: serialiseLearner(core.learner()) });
         this.post({ type: "learner", round: log.round, which: "latest", learner: serialiseLearner(core.learner()) });
       }
       if (this.gentle) this.pacer.finished(began, this.gentle.duty());

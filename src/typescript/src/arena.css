@@ -325,3 +325,4 @@ fieldset.tab-off { display: none; }
 @media (max-width: 900px) {
   .sp-charts, .sp-league-body { grid-template-columns: minmax(0, 1fr); }
 }
+.preset-desc[hidden] { display: none; }

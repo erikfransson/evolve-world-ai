@@ -33,7 +33,7 @@ const tick = (): Promise<void> => new Promise((done) => setTimeout(done, 0));
 const score = (survival: number) => ({ survival, foodPerMin: 5, poisonPerMin: 1 });
 const log = (round: number): RoundLog => ({
   round, updates: round, worlds: 4, samples: 10, bodies: 4, mainLife: 50, mainLifeShare: 0.7, learnLife: 50, food: 2, foodPerMin: 3, killsPerMin: 0.1, poisonPerMin: 0.4, poison: 1,
-  regimes: { plains: 3, famine: 1 }, opponents: { "founder:grazer": 3, h250: 1 }, train: 1, kl: 0, forgetting: 0, cycling: 0, snapshot: null, cpu: 0, wall: 2,
+  regimes: { plains: 3, famine: 1 }, opponents: { "founder:grazer": 3, h250: 1 }, train: 1, kl: 0, thrust: 0, brake: 0, lr: 0.003, logStd: [0, 0], explainedVar: 0, clipFrac: 0, gradNorm: 0, saturated: [0], thetaNorm: 1, learnSec: 0, forgetting: 0, cycling: 0, snapshot: null, cpu: 0, wall: 2,
 });
 
 beforeAll(async () => {
@@ -52,10 +52,11 @@ beforeAll(async () => {
 describe("Self-play tab", () => {
   it("opens with every world type ticked and described, the Recommended preset and Start ready once founders loaded", () => {
     const boxes = [...document.querySelectorAll<HTMLInputElement>("#spRegimes input")];
-    expect(boxes).toHaveLength(8);
-    expect(boxes.every((b) => b.checked)).toBe(true);
-    expect(document.querySelectorAll("#spRegimes small")).toHaveLength(8);
-    expect($("spRegimeCount").textContent).toBe("8 of 8");
+    expect(boxes).toHaveLength(11);
+    expect(boxes.filter((b) => b.checked)).toHaveLength(8); // the three extra world types are opt-in
+    expect(boxes.filter((b) => !b.checked).map((b) => b.value)).toEqual(["ambush", "explore", "predation"]);
+    expect(document.querySelectorAll("#spRegimes small")).toHaveLength(11);
+    expect($("spRegimeCount").textContent).toBe("8 of 11");
     expect(document.querySelector<HTMLInputElement>("input[name=spPreset]:checked")!.value).toBe("recommended");
     expect($<HTMLSelectElement>("spFounder").options.length).toBeGreaterThan(0);
     expect($<HTMLButtonElement>("spStart").disabled).toBe(false);
@@ -83,6 +84,25 @@ describe("Self-play tab", () => {
     expect($("spStartNote").textContent).toMatch(/at least one world type/);
     click("spRegimesAll");
     expect($<HTMLButtonElement>("spStart").disabled).toBe(false);
+    expect($("spRegimeCount").textContent).toBe("11 of 11");
+  });
+
+  it("suggests a kill bonus when predation is ticked and applies it on request", () => {
+    const predation = document.querySelector<HTMLInputElement>('#spRegimes input[value=predation]')!;
+    predation.checked = false;
+    $("spRegimes").dispatchEvent(new Event("change", { bubbles: true }));
+    expect($("spKillHint").hidden).toBe(true);
+    predation.checked = true;
+    $("spRegimes").dispatchEvent(new Event("change", { bubbles: true }));
+    expect($("spKillHint").hidden).toBe(false);
+    expect($<HTMLInputElement>("spKill").value).toBe("0");
+    click("spKillSet");
+    expect($<HTMLInputElement>("spKill").value).toBe("0.36");
+    expect($("spKillHint").hidden).toBe(true);
+    predation.checked = false;
+    $("spRegimes").dispatchEvent(new Event("change", { bubbles: true }));
+    $<HTMLInputElement>("spKill").value = "0";
+    $("spSetup").dispatchEvent(new Event("input", { bubbles: true }));
   });
 
   it("Start sends the creature, the ticked world types and the settings, and a run shows its messages", () => {
@@ -94,7 +114,7 @@ describe("Self-play tab", () => {
     expect(start.type).toBe("start");
     if (start.type !== "start") return;
     plan = start.learner.plan;
-    expect(start.settings).toMatchObject({ regimes: ["plains", "brawl"], lr: 3e-3, epochs: 4, foodReward: 0.3, poisonCost: 0.3 });
+    expect(start.settings).toMatchObject({ regimes: ["plains", "brawl"], lr: 3e-3, epochs: 4, foodReward: 0.3, killReward: 0, poisonCost: 0.3 });
     expect(start).toMatchObject({ leagueFounders: true, rounds: 0, heldEvery: 10 });
     expect(start.learner.genome.length).toBeGreaterThan(0);
     expect(start.from).toMatch(/^founder /);

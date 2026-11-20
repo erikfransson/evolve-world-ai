@@ -10,6 +10,7 @@ import type { BodyRow, League, LeagueConfig } from "./league.ts";
 import { LONG_HORIZON_GAMMA, Ppo } from "./ppo.ts";
 import type { PpoOptions } from "./ppo.ts";
 import { HELD_BASE } from "./trainer.ts";
+import type { HeldScore } from "./heldScore.ts";
 import { REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, placeGroups } from "./selfplayWorlds.ts";
 import type { GroupSpec, Regime } from "./selfplayWorlds.ts";
 
@@ -33,6 +34,7 @@ export interface CoreOptions {
   returnNorm: boolean;
   everyTick: boolean;
   foodReward: number;
+  killReward: number;
   energyShaping: number;
   energyReward: number;
   poisonCost: number;
@@ -42,13 +44,18 @@ export interface CoreOptions {
   criticLr: number;
   hidden: number;
   entropy: number;
+  lrDecay: number; // main updates over which the lr falls to lrEnd x lr, 0: constant
+  lrEnd: number;
+  anchor: number; // decay of the policy weights toward the start genome, 0: off
+  evalEvery: number; // main updates between held-out checks (needs a score function), 0: none
+  evalSeeds: number;
   snapshotEvery: number;
 }
 
 export const CORE_DEFAULTS: CoreOptions = {
   worlds: 4, seed: 1, regimes: REGIMES, single: false, crowd: 0, seconds: 0,
-  gamma: LONG_HORIZON_GAMMA, lambda: 0.995, sampleCap: 16384, returnNorm: false, everyTick: true, foodReward: 0, energyShaping: 0, energyReward: 0, poisonCost: SURVIVAL_REWARD.poisonCost,
-  epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, hidden: 32, entropy: 0, snapshotEvery: 250,
+  gamma: LONG_HORIZON_GAMMA, lambda: 0.995, sampleCap: 16384, returnNorm: false, everyTick: true, foodReward: 0, killReward: 0, energyShaping: 0, energyReward: 0, poisonCost: SURVIVAL_REWARD.poisonCost,
+  epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, hidden: 32, entropy: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, snapshotEvery: 250,
 };
 
 export interface RoundLog {
@@ -62,6 +69,8 @@ export interface RoundLog {
   learnLife: number; // mean seconds lived by the bodies that learned (equals mainLife unless single)
   food: number; // mean food bites per main body
   foodPerMin: number; // main bodies' food bites over their summed minutes lived
+  thrust: number; // mean sampled thrust (tanh) of the learning bodies' decisions
+  brake: number; // share of those decisions with thrust below -0.5
   killsPerMin: number; // main bodies' kills over their summed minutes lived (watch for kill farming)
   poisonPerMin: number;
   poison: number; // mean poison bites per main body
@@ -69,6 +78,16 @@ export interface RoundLog {
   opponents: Record<string, number>; // bodies per opponent member
   train: number; // mean return of the learning bodies
   kl: number;
+  lr: number; // policy lr of this update
+  logStd: number[];
+  explainedVar: number; // critic on this update's returns, before the update
+  clipFrac: number;
+  gradNorm: number;
+  saturated: number[]; // share of hidden units with |activation| > SAT_ACT, per hidden layer
+  thetaNorm: number; // L2 norm of the policy weights after the update
+  learnSec: number; // wall seconds of the update
+  heldOut?: HeldScore; // the held-out check after this update (evalEvery)
+  best?: boolean; // that check is the best so far
   forgetting: number;
   cycling: number;
   snapshot: string | null;
@@ -100,6 +119,13 @@ export interface CoreState {
   rng: number;
   worldCounter: number;
   round: number;
+  best?: number | null; // best held-out survival so far, saved only with evalEvery
+}
+
+// What the held-out check needs from its host: how to score a learner, and what to do with a new best.
+export interface CheckHooks {
+  score: (l: Learner, seeds: number) => Promise<HeldScore>;
+  onBest?: (l: Learner) => void;
 }
 
 export class SelfPlayCore {
@@ -107,13 +133,19 @@ export class SelfPlayCore {
   readonly start: Learner;
   league: League;
   round = 0;
+  best: number | null = null; // best held-out survival so far
+  private readonly hooks: CheckHooks | undefined;
   private readonly o: CoreOptions;
   private readonly pool: CrowdPool;
   private readonly rng: ReturnType<typeof createRng>;
   private worldCounter = 0;
 
-  constructor(o: CoreOptions, start: Learner, fixed: readonly FixedMember[], pool: CrowdPool) {
+  constructor(o: CoreOptions, start: Learner, fixed: readonly FixedMember[], pool: CrowdPool, hooks?: CheckHooks) {
     this.o = o;
+    this.hooks = hooks;
+    if (o.evalEvery > 0 && !hooks) throw new Error("evalEvery needs a score function");
+    if (o.evalEvery > 0 && o.evalSeeds < 1) throw new Error("--eval-seeds must be at least 1");
+    if (!(o.lrEnd > 0 && o.lrEnd <= 1)) throw new Error("--lr-end must be in (0, 1]");
     this.start = start;
     this.pool = pool;
     this.rng = createRng(deriveSeed(o.seed, 0x5e1f));
@@ -123,7 +155,7 @@ export class SelfPlayCore {
     this.league = createLeague(lcfg);
     setTrained(this.league, "main", start);
     for (const m of fixed) addFixed(this.league, m.id, m.role, m.learner);
-    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3 };
+    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}) };
     this.ppo = new Ppo([BLANK_ENV], start, sizes, ppoOptions, o.seed, null, null);
   }
 
@@ -133,7 +165,7 @@ export class SelfPlayCore {
   }
 
   save(): CoreState {
-    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round };
+    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round, ...(this.o.evalEvery > 0 ? { best: this.best } : {}) };
   }
 
   load(saved: CoreState, glen: (plan: Learner["plan"]) => number): void {
@@ -142,6 +174,19 @@ export class SelfPlayCore {
     this.rng.state = saved.rng;
     this.worldCounter = saved.worldCounter;
     this.round = saved.round;
+    this.best = saved.best ?? null;
+  }
+
+  // The held-out check of the learner as it is: its scores, and whether they are the best so far (then onBest gets the learner).
+  async check(): Promise<{ heldOut: HeldScore; best: boolean }> {
+    const l = this.learner();
+    const heldOut = await this.hooks!.score(l, this.o.evalSeeds);
+    const best = this.best === null || heldOut.survival > this.best;
+    if (best) {
+      this.best = heldOut.survival;
+      this.hooks!.onBest?.(l);
+    }
+    return { heldOut, best };
   }
 
   // One round: draw, play, learn, record.
@@ -169,7 +214,7 @@ export class SelfPlayCore {
         : [{ name: "main", count: main, policy: 0, learner: mainLearner }];
       counts.forEach((n, i) => groups.push({ name: lw.opponents[i]!, count: n, policy: null, learner: memberById(live, lw.opponents[i]!)!.learner! }));
       placeGroups(d, groups.map((g) => g.count)); // fails early on a bad split
-      jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.foodReward || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost ? { reward: { ...SURVIVAL_REWARD, poisonCost: o.poisonCost, food: o.foodReward, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
+      jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.foodReward || o.killReward || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost ? { reward: { ...SURVIVAL_REWARD, poisonCost: o.poisonCost, food: o.foodReward, kill: o.killReward, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
       meta.push({ regime, names: groups.map((g) => g.name), seconds: d.seconds });
     }
     const results = await this.pool.play(jobs);
@@ -199,14 +244,28 @@ export class SelfPlayCore {
       }
       recordWorld(live, rows);
     });
+    const lrScale = o.lrDecay > 0 ? o.lrEnd + (1 - o.lrEnd) * Math.max(0, 1 - live.mainUpdates / o.lrDecay) : 1;
+    if (o.lrDecay > 0) this.ppo.setLrScale(lrScale);
+    const tl = performance.now();
     const step = this.ppo.learn(rollouts);
+    const learnSec = (performance.now() - tl) / 1000;
+    const dg = this.ppo.lastDiag!;
+    let thrust = 0, brake = 0, decisions = 0;
+    for (const b of rollouts) for (let k = 1; k < b.z.length; k += 2) {
+      const t = Math.tanh(b.z[k]!);
+      thrust += t;
+      if (t < -0.5) brake++;
+      decisions++;
+    }
     const ev = recordUpdates(live, "main", 1, { plan: start.plan, genome: Float32Array.from(this.ppo.theta) });
+    const held = o.evalEvery > 0 && live.mainUpdates % o.evalEvery === 0 ? await this.check() : null;
     this.round++;
     const minutes = sum(lives) / 60;
     return {
       round: this.round, updates: live.mainUpdates, worlds: o.worlds, samples: rollouts.reduce((s, b) => s + b.logp.length, 0), bodies: rollouts.length,
-      mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), poison: mean(poisons), foodPerMin: sum(foods) / minutes, killsPerMin: kills / minutes, poisonPerMin: sum(poisons) / minutes, regimes, opponents,
-      train: step.train, kl: this.ppo.lastKl, forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
+      mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), poison: mean(poisons), foodPerMin: sum(foods) / minutes, thrust: thrust / decisions, brake: brake / decisions, killsPerMin: kills / minutes, poisonPerMin: sum(poisons) / minutes, regimes, opponents,
+      train: step.train, kl: this.ppo.lastKl, lr: o.lr * lrScale, logStd: dg.logStd, explainedVar: dg.explainedVar, clipFrac: dg.clipFrac, gradNorm: dg.gradNorm, saturated: dg.saturated,
+      thetaNorm: Math.hypot(...dg.layerNorm), learnSec, ...(held ?? {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
     };
   }
 }
