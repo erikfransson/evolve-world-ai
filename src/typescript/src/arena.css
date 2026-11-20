@@ -63,6 +63,7 @@ details.more > summary { color: var(--text); font-weight: 500; font-size: 0.85re
 /* graph card: the held-out headline, KPIs, the chart and saving */
 .graph-card { gap: 0.55rem; padding: 0.85rem 1rem 0.8rem; background: radial-gradient(120% 90% at 85% 0%, rgba(61, 220, 151, 0.07), transparent 60%), var(--card); }
 .graph-card[hidden] { display: none; }
+#spIdle[hidden], .sp-league[hidden] { display: none; } /* .card sets display: flex, which beats the hidden attribute */
 .graph-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 0.8rem 1.5rem; flex-wrap: wrap; }
 .headline { display: grid; grid-template-columns: auto 1fr; grid-template-areas: "label label" "value sub"; align-items: baseline; gap: 0.1rem 0.8rem; }
 .headline-label { grid-area: label; display: inline-flex; align-items: center; gap: 0.3rem; color: var(--accent); font-size: 0.7rem; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; }

@@ -141,6 +141,6 @@ export class SelfPlayRun {
 
   private postLeague(core: SelfPlayCore, round: number): void {
     const role = new Map(core.league.members.map((m) => [m.id, m.role]));
-    this.post({ type: "league", round, rows: standings(core.league).map((s) => ({ ...s, role: role.get(s.id) ?? "" })) });
+    this.post({ type: "league", round, rows: standings(core.league).filter((s) => role.get(s.id) !== "exploiter").map((s) => ({ ...s, role: role.get(s.id) ?? "" })) }); // the exploiter is not trained yet and never plays
   }
 }

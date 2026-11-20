@@ -193,7 +193,10 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     view = emptyView();
     run = { from: start.from, regimes: chosen, rounds: cfg.rounds };
     worker = new Worker(new URL("../worker/selfPlayWorker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = (ev: MessageEvent<SelfPlayOut>) => onMessage(ev.data);
+    const current = worker;
+    worker.onmessage = (ev: MessageEvent<SelfPlayOut>) => {
+      if (worker === current) onMessage(ev.data); // a terminated run's queued messages must not reach the new view
+    };
     worker.onerror = (ev) => {
       console.error("Self-play worker error", ev.error ?? ev);
       if (ev.message) return fail(ev.message);
@@ -335,7 +338,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
   function currentFile(): CreatureFile | null {
     const which = radio("spWhich") === "latest" ? view.latest : view.best ?? view.latest;
     if (!which || !run) return null;
-    const heldEnd = radio("spWhich") === "latest" ? view.helds[view.helds.length - 1]?.score.survival : view.best?.score.survival;
+    const heldEnd = radio("spWhich") === "latest" ? view.helds.find((h) => h.round === which.round)?.score.survival : view.best?.score.survival; // only a check of this very learner
     const learner: Learner = { plan: which.learner.plan, genome: Float32Array.from(which.learner.genome) };
     const note = `${run.from}, self-play${heldEnd !== undefined && view.start ? ` survival ${view.start.survival.toFixed(2)} to ${heldEnd.toFixed(2)}` : ""}`;
     const training = { envs: run.regimes.map((r) => `selfplay-${r}`), iterations: which.round, from: note.slice(0, 80), heldStart: null, heldEnd: null, date: new Date().toISOString().slice(0, 10) }; // survival is not the reward the Arena's scores are
