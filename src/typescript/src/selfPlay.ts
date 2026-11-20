@@ -4,7 +4,7 @@
 // Usage: node src/selfPlay.ts [--from founder:grazer | file:PATH | pool:N | design:ID] [--rounds 200] [--worlds 4] [--seed 1] [--regimes plains,famine,brawl]
 //        [--founders all|none|ID,ID] [--evolved FILE:REALM,FILE:REALM] [--evolved-per 2] [--single] [--crowd N] [--seconds S]
 //        [--gamma 0.9997] [--lambda 0.995] [--sample-cap 16384] [--return-norm] [--epochs 2] [--minibatch 256] [--lr 0.003] [--critic-lr 0.003] [--hidden 32]
-//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--entropy 0] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
+//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--eval-every 0 --eval-seeds 16 --best FILE] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
 // --from as rlTrain (founder:ID is a name of public/live-founders.json). The league holds main (trained), the history snapshots and the --founders
 // (default all) and --evolved creatures as frozen members; --evolved reads the groups of a saveCreatures.ts output (the first --evolved-per of each realm).
 // --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
@@ -18,6 +18,10 @@
 // when the other settings differ. --ckpt 300,900 --ckpt-dir DIR writes DIR/<n>.json (a learner file for t11Bench) the first round the run's cumulative
 // CPU seconds per thread reach n and stops after the last one. --chunk SECONDS stops this invocation after that many wall seconds of rounds.
 // --log appends one JSON line per round: updates, samples, main life (mean seconds and share of the episode), food, poison, kills and poison per minute, regimes, opponents, forgetting, cycling.
+// --lr-decay N --lr-end F: the policy lr falls linearly from --lr to F x --lr over the first N main updates, then stays (0: constant).
+// --anchor C decays the policy weights toward the start genome by lr x C per Adam step (L2-init, against weight growth and drift; 0: off).
+// --eval-every N plays the Founders envs (t11Bench part 2, with the mean action) on --eval-seeds seeds disjoint from t11Bench's every N main updates and at the start,
+// logs it as heldOut (a line with round 0 for the start) and with --best FILE writes the learner with the best held-out survival so far there. Its CPU counts in cpu.
 // World seeds are a function of --seed and the world counter (below HELD_BASE), so a run is deterministic and a resumed run equals an uninterrupted one.
 
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
@@ -42,13 +46,26 @@ import { HELD_BASE } from "./sim/rl/trainer.ts";
 import { REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, placeGroups } from "./sim/rl/selfplayWorlds.ts";
 import type { GroupSpec, Regime } from "./sim/rl/selfplayWorlds.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
-import { loadLearners } from "./t11Bench.ts";
+import { foundersEnvs, foundersScores, loadLearners, scoreEnvs } from "./t11Bench.ts";
+import type { Scores } from "./t11Bench.ts";
 import { createLeaguePool } from "./worker/leaguePool.ts";
 import type { CrowdJob, LeaguePool } from "./worker/leaguePool.ts";
 
 const FOUNDERS_FILE = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
 
 export type CrowdPool = LeaguePool;
+
+export const EVAL_SEED_OFFSET = 10_000; // held-out checks use transfer seeds from here on, t11Bench the first --seeds
+
+// Founders-env scores of a learner on the held-out check's seeds.
+export async function heldOutScore(l: Learner, seeds: number, threads: number): Promise<Scores> {
+  const envs = foundersEnvs();
+  const [g] = await scoreEnvs([l], envs, seeds, threads, null, {}, EVAL_SEED_OFFSET);
+  return foundersScores(g!, envs);
+}
+
+// The new options join the resume settings only when set, so states saved before they existed still resume.
+const OPTIONAL_DEFAULTS = { lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16 } as const;
 
 export interface SelfPlayOptions {
   from: string;
@@ -77,6 +94,12 @@ export interface SelfPlayOptions {
   criticLr: number;
   hidden: number;
   entropy: number;
+  lrDecay: number; // main updates over which the lr falls to lrEnd x lr, 0: constant
+  lrEnd: number;
+  anchor: number;
+  evalEvery: number; // main updates between held-out checks, 0: none
+  evalSeeds: number;
+  best?: string; // file for the best learner by the held-out check
   snapshotEvery: number;
   state?: string;
   ckpt: readonly number[];
@@ -92,7 +115,7 @@ export interface SelfPlayOptions {
 export const DEFAULT_OPTIONS: SelfPlayOptions = {
   from: "founder:grazer", rounds: 200, worlds: 4, seed: 1, regimes: REGIMES, founders: "all", evolved: "", evolvedPer: 2, single: false, crowd: 0, seconds: 0,
   gamma: LONG_HORIZON_GAMMA, lambda: 0.995, sampleCap: 16384, returnNorm: false, everyTick: true, foodReward: 0, energyShaping: 0, energyReward: 0, poisonCost: SURVIVAL_REWARD.poisonCost, epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, hidden: 32, entropy: 0,
-  snapshotEvery: 250, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1,
+  lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, snapshotEvery: 250, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1,
 };
 
 export interface RoundLog {
@@ -105,6 +128,9 @@ export interface RoundLog {
   mainLifeShare: number; // the same as a share of each episode, so regimes of different length compare
   learnLife: number; // mean seconds lived by the bodies that learned (equals mainLife unless --single)
   food: number; // mean food bites per main body
+  foodPerMin: number; // main bodies' food bites over their summed minutes lived
+  thrust: number; // mean sampled thrust (tanh) of the learning bodies' decisions
+  brake: number; // share of those decisions with thrust below -0.5
   killsPerMin: number; // main bodies' kills over their summed minutes lived (watch for kill farming)
   poisonPerMin: number;
   poison: number; // mean poison bites per main body
@@ -112,6 +138,16 @@ export interface RoundLog {
   opponents: Record<string, number>; // bodies per opponent member
   train: number; // mean return of the learning bodies
   kl: number;
+  lr: number; // policy lr of this update
+  logStd: number[];
+  explainedVar: number; // critic on this update's returns, before the update
+  clipFrac: number;
+  gradNorm: number;
+  saturated: number[]; // share of hidden units with |activation| > SAT_ACT, per hidden layer
+  thetaNorm: number; // L2 norm of the policy weights after the update
+  learnSec: number; // wall seconds of the update
+  heldOut?: Scores; // the held-out check after this update (--eval-every)
+  best?: boolean; // that check is the best so far (written to --best)
   forgetting: number;
   cycling: number;
   snapshot: string | null;
@@ -200,19 +236,23 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
   const league = createLeague(lcfg);
   setTrained(league, "main", start);
   for (const m of fixedMembers(o)) addFixed(league, m.id, m.role, m.learner);
-  const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3 };
+  if (o.evalEvery > 0 && o.evalSeeds < 1) throw new Error("--eval-seeds must be at least 1");
+  if (!(o.lrEnd > 0 && o.lrEnd <= 1)) throw new Error("--lr-end must be in (0, 1]");
+  const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}) };
   const ppo = new Ppo([BLANK_ENV], start, sizes, ppoOptions, o.seed, null, null);
   const rng = createRng(deriveSeed(o.seed, 0x5e1f));
   let worldCounter = 0;
   let round = 0;
   let cpu = 0;
   let live = league;
-  const settings = { ...o, state: undefined, ckpt: undefined, ckptDir: undefined, chunk: undefined, log: undefined, rounds: undefined, quiet: undefined, regimes: [...o.regimes], plan: start.plan, genomeLength: start.genome.length, league: league.config, members: league.members.map((m) => m.id) };
+  const settings: Record<string, unknown> = { ...o, state: undefined, ckpt: undefined, ckptDir: undefined, chunk: undefined, log: undefined, rounds: undefined, quiet: undefined, best: undefined, regimes: [...o.regimes], plan: start.plan, genomeLength: start.genome.length, league: league.config, members: league.members.map((m) => m.id) as string[] };
+  for (const [k, v] of Object.entries(OPTIONAL_DEFAULTS)) if (settings[k] === v || (k === "evalSeeds" && !o.evalEvery)) delete settings[k];
+  let best: number | null = null; // best held-out survival so far
   if (o.state && existsSync(o.state)) {
-    const saved = JSON.parse(readFileSync(o.state, "utf8")) as { settings: unknown; ppo: Parameters<Ppo["load"]>[0]; league: unknown; rng: number; worldCounter: number; round: number; cpu: number };
+    const saved = JSON.parse(readFileSync(o.state, "utf8")) as { settings: unknown; ppo: Parameters<Ppo["load"]>[0]; league: unknown; rng: number; worldCounter: number; round: number; cpu: number; best?: number | null };
     const s = saved.settings as { members?: string[] };
     // history snapshots are members too, so the saved list may be longer: compare the fixed part only
-    const fixedNow = settings.members.filter((id) => id !== "main" && id !== "exploiter");
+    const fixedNow = (settings.members as string[]).filter((id) => id !== "main" && id !== "exploiter");
     assertSameSettings({ ...s, members: (s.members ?? []).filter((id) => fixedNow.includes(id)) }, { ...settings, members: fixedNow });
     live = loadLeague(saved.league, glen);
     ppo.load(saved.ppo);
@@ -224,10 +264,11 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       writeFileSync(o.log, keep.map((l) => l + "\n").join(""));
     }
     cpu = saved.cpu;
+    best = saved.best ?? null;
   }
   const save = (): void => {
     if (!o.state) return;
-    writeFileAtomic(o.state, JSON.stringify({ settings, ppo: ppo.save(), league: saveLeague(live), rng: rng.state, worldCounter, round, cpu }));
+    writeFileAtomic(o.state, JSON.stringify({ settings, ppo: ppo.save(), league: saveLeague(live), rng: rng.state, worldCounter, round, cpu, ...(o.evalEvery > 0 ? { best } : {}) }));
   };
   const writeCkpts = (before: number): void => {
     for (const c of o.ckpt) {
@@ -239,6 +280,26 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
     }
   };
   const logs: RoundLog[] = [];
+  // The held-out check: returns the scores and whether they are the best so far (then written to --best).
+  const check = async (): Promise<{ heldOut: Scores; best: boolean }> => {
+    const l = { plan: start.plan, genome: Float32Array.from(ppo.theta) };
+    const heldOut = await heldOutScore(l, o.evalSeeds, o.threads);
+    const isBest = best === null || heldOut.survival > best;
+    if (isBest) {
+      best = heldOut.survival;
+      if (o.best) writeFileAtomic(resolve(o.best), JSON.stringify(serialiseLearner(l)) + "\n");
+    }
+    return { heldOut, best: isBest };
+  };
+  if (o.evalEvery > 0 && round === 0) {
+    const c0 = process.cpuUsage();
+    const r = await check();
+    const cb = process.cpuUsage(c0);
+    cpu += (cb.user + cb.system) / 1e6 / o.threads;
+    const line = { round: 0, updates: 0, ...r, cpu };
+    if (o.log) appendFileSync(o.log, JSON.stringify(line) + "\n");
+    if (!o.quiet) console.log(`held-out at the start: survival ${r.heldOut.survival.toFixed(3)}, food/min ${r.heldOut.foodPerMin.toFixed(1)}`);
+  }
   let wallTotal = 0;
   let stopped: SelfPlayResult["stopped"] = "rounds";
   while (round < o.rounds) {
@@ -296,8 +357,21 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       }
       recordWorld(live, rows);
     });
+    const lrScale = o.lrDecay > 0 ? o.lrEnd + (1 - o.lrEnd) * Math.max(0, 1 - live.mainUpdates / o.lrDecay) : 1;
+    if (o.lrDecay > 0) ppo.setLrScale(lrScale);
+    const tl = performance.now();
     const step = ppo.learn(rollouts);
+    const learnSec = (performance.now() - tl) / 1000;
+    const dg = ppo.lastDiag!;
+    let thrust = 0, brake = 0, decisions = 0;
+    for (const b of rollouts) for (let k = 1; k < b.z.length; k += 2) {
+      const t = Math.tanh(b.z[k]!);
+      thrust += t;
+      if (t < -0.5) brake++;
+      decisions++;
+    }
     const ev = recordUpdates(live, "main", 1, { plan: start.plan, genome: Float32Array.from(ppo.theta) });
+    const held = o.evalEvery > 0 && live.mainUpdates % o.evalEvery === 0 ? await check() : null;
     round++;
     const cb = process.cpuUsage(c0);
     const before = cpu;
@@ -306,11 +380,13 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
     wallTotal += wall;
     const log: RoundLog = {
       round, updates: live.mainUpdates, worlds: o.worlds, samples: rollouts.reduce((s, b) => s + b.logp.length, 0), bodies: rollouts.length,
-      mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), poison: mean(poisons), killsPerMin: kills / (lives.reduce((a, b) => a + b, 0) / 60), poisonPerMin: poisons.reduce((a, b) => a + b, 0) / (lives.reduce((a, b) => a + b, 0) / 60), regimes, opponents,
-      train: step.train, kl: ppo.lastKl, forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu, wall,
+      mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), foodPerMin: foods.reduce((a, b) => a + b, 0) / (lives.reduce((a, b) => a + b, 0) / 60), thrust: thrust / decisions, brake: brake / decisions, poison: mean(poisons), killsPerMin: kills / (lives.reduce((a, b) => a + b, 0) / 60), poisonPerMin: poisons.reduce((a, b) => a + b, 0) / (lives.reduce((a, b) => a + b, 0) / 60), regimes, opponents,
+      train: step.train, kl: ppo.lastKl, lr: o.lr * lrScale, logStd: dg.logStd, explainedVar: dg.explainedVar, clipFrac: dg.clipFrac, gradNorm: dg.gradNorm, saturated: dg.saturated,
+      thetaNorm: Math.hypot(...dg.layerNorm), learnSec, ...(held ? held : {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu, wall,
     };
     logs.push(log);
     if (o.log) appendFileSync(o.log, JSON.stringify(log) + "\n");
+    if (held && !o.quiet) console.log(`held-out after ${live.mainUpdates} updates: survival ${held.heldOut.survival.toFixed(3)}${held.best ? " (best)" : ""}`);
     if (!o.quiet && (round % 10 === 0 || round === 1)) console.log(`round ${round}: ${log.samples} samples, main life ${log.mainLife.toFixed(1)} s (${(100 * log.mainLifeShare).toFixed(0)}% of T), poison ${log.poison.toFixed(2)}, ${wall.toFixed(1)} s (${cpu.toFixed(0)} s CPU)`);
     writeCkpts(before);
     if (round % 25 === 0) save();
@@ -328,6 +404,7 @@ function main(): Promise<void> {
       gamma: { type: "string", default: String(DEFAULT_OPTIONS.gamma) }, lambda: { type: "string", default: String(DEFAULT_OPTIONS.lambda) }, "sample-cap": { type: "string", default: String(DEFAULT_OPTIONS.sampleCap) },
       "return-norm": { type: "boolean", default: false }, "every-tick": { type: "string", default: "1" }, "food-reward": { type: "string", default: "0" }, "energy-shaping": { type: "string", default: "0" }, "energy-reward": { type: "string", default: "0" }, "poison-cost": { type: "string", default: String(SURVIVAL_REWARD.poisonCost) }, epochs: { type: "string", default: "2" }, minibatch: { type: "string", default: "256" }, lr: { type: "string", default: String(DEFAULT_OPTIONS.lr) },
       "critic-lr": { type: "string", default: String(DEFAULT_OPTIONS.criticLr) }, hidden: { type: "string", default: "32" }, entropy: { type: "string", default: "0" },
+      "lr-decay": { type: "string", default: "0" }, "lr-end": { type: "string", default: "1" }, anchor: { type: "string", default: "0" }, "eval-every": { type: "string", default: "0" }, "eval-seeds": { type: "string", default: "16" }, best: { type: "string" },
       "snapshot-every": { type: "string", default: "250" }, threads: { type: "string", default: "1" }, state: { type: "string" }, ckpt: { type: "string" }, "ckpt-dir": { type: "string" },
       chunk: { type: "string", default: "0" }, log: { type: "string" }, out: { type: "string" }, "founders-file": { type: "string" }, pool: { type: "string" },
     },
@@ -340,13 +417,16 @@ function main(): Promise<void> {
   prepareOut(values.state);
   prepareOut(values.log);
   prepareOut(values.out);
+  prepareOut(values.best);
   const opts: Partial<SelfPlayOptions> = {
     from: values.from, rounds: positiveInt("rounds", values.rounds), worlds: positiveInt("worlds", values.worlds), seed: positiveInt("seed", values.seed, 0), regimes, founders: values.founders, evolved: values.evolved,
     evolvedPer: positiveInt("evolved-per", values["evolved-per"]), single: values.single, crowd: positiveInt("crowd", values.crowd, 0), seconds: finiteNumber("seconds", values.seconds, 0),
     gamma: finiteNumber("gamma", values.gamma, 0, 1), lambda: finiteNumber("lambda", values.lambda, 0, 1), sampleCap: positiveInt("sample-cap", values["sample-cap"], 0), returnNorm: values["return-norm"],
     everyTick: values["every-tick"] === "1" ? true : values["every-tick"] === "0" ? false : fail(`--every-tick must be 0 or 1, got "${values["every-tick"]}"`), foodReward: finiteNumber("food-reward", values["food-reward"], 0), energyShaping: finiteNumber("energy-shaping", values["energy-shaping"], 0), energyReward: finiteNumber("energy-reward", values["energy-reward"], 0), poisonCost: finiteNumber("poison-cost", values["poison-cost"], 0),
     epochs: positiveInt("epochs", values.epochs), minibatch: positiveInt("minibatch", values.minibatch), lr: finiteNumber("lr", values.lr, Number.MIN_VALUE), criticLr: finiteNumber("critic-lr", values["critic-lr"], Number.MIN_VALUE),
-    hidden: positiveInt("hidden", values.hidden), entropy: finiteNumber("entropy", values.entropy, 0), snapshotEvery: positiveInt("snapshot-every", values["snapshot-every"]),
+    hidden: positiveInt("hidden", values.hidden), entropy: finiteNumber("entropy", values.entropy, 0),
+    lrDecay: positiveInt("lr-decay", values["lr-decay"], 0), lrEnd: finiteNumber("lr-end", values["lr-end"], Number.MIN_VALUE, 1), anchor: finiteNumber("anchor", values.anchor, 0),
+    evalEvery: positiveInt("eval-every", values["eval-every"], 0), evalSeeds: positiveInt("eval-seeds", values["eval-seeds"]), best: values.best, snapshotEvery: positiveInt("snapshot-every", values["snapshot-every"]),
     threads: positiveInt("threads", values.threads), state: values.state, ckpt: ckpt as number[], ckptDir: values["ckpt-dir"], chunk: finiteNumber("chunk", values.chunk, 0), log: values.log, pool: values.pool,
     ...(values["founders-file"] ? { foundersFile: values["founders-file"] } : {}),
   };

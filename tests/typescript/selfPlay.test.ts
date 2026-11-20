@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
@@ -8,7 +8,7 @@ import type { RoundLog, SelfPlayOptions } from "../../src/typescript/src/selfPla
 
 // Tiny worlds: 6 bodies for 6 s on the plains regime, two founders as the league's opponents.
 const tiny: Partial<SelfPlayOptions> = { rounds: 2, worlds: 2, regimes: ["plains"], crowd: 6, seconds: 6, founders: "oracle,rammer", snapshotEvery: 1, sampleCap: 0, quiet: true };
-const core = (l: RoundLog): Omit<RoundLog, "cpu" | "wall"> => { const { cpu: _c, wall: _w, ...rest } = l; return rest; };
+const core = (l: RoundLog): Omit<RoundLog, "cpu" | "wall" | "learnSec"> => { const { cpu: _c, wall: _w, learnSec: _l, ...rest } = l; return rest; };
 const dir = mkdtempSync(join(tmpdir(), "selfplay-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -90,6 +90,60 @@ describe("selfPlay", () => {
     const b = await runSelfPlay({ ...tiny, rounds: 1, threads: 2 });
     expect(b.logs.map(core)).toEqual(a.logs.map(core));
     expect(Array.from(b.learner.genome)).toEqual(Array.from(a.learner.genome));
+  }, 120_000);
+
+  it("logs food/min, thrust, brake share and the update's diagnostics every round", async () => {
+    const r = await runSelfPlay({ ...tiny, rounds: 1 });
+    const l = r.logs[0]!;
+    for (const v of [l.foodPerMin, l.thrust, l.brake, l.lr, l.explainedVar, l.clipFrac, l.gradNorm, l.thetaNorm, ...l.logStd, ...l.saturated]) expect(Number.isFinite(v)).toBe(true);
+    expect(l.brake).toBeGreaterThanOrEqual(0);
+    expect(l.brake).toBeLessThanOrEqual(1);
+    expect(Math.abs(l.thrust)).toBeLessThanOrEqual(1);
+    expect(l.logStd).toHaveLength(2);
+    expect(l.lr).toBe(3e-3);
+  }, 120_000);
+
+  it("--lr-decay lowers the lr linearly to --lr-end and changes the training", async () => {
+    const flat = await runSelfPlay({ ...tiny, rounds: 3 });
+    const decay = await runSelfPlay({ ...tiny, rounds: 3, lrDecay: 2, lrEnd: 0.1 });
+    expect(decay.logs.map((l) => l.lr)).toEqual([3e-3, 3e-3 * 0.55, 3e-3 * 0.1].map((x) => expect.closeTo(x, 12)));
+    expect(core(decay.logs[0]!)).toEqual(core(flat.logs[0]!)); // the first update has the full lr
+    expect(Array.from(decay.learner.genome)).not.toEqual(Array.from(flat.learner.genome));
+  }, 180_000);
+
+  it("--anchor keeps the weights nearer the start", async () => {
+    const dist = (g: Float32Array, s: Float32Array): number => Math.hypot(...Array.from(g, (x, i) => x - s[i]!));
+    const free = await runSelfPlay({ ...tiny, rounds: 2, lr: 0.03 });
+    const held = await runSelfPlay({ ...tiny, rounds: 2, lr: 0.03, anchor: 10 });
+    const start = (await runSelfPlay({ ...tiny, rounds: 0 })).learner.genome;
+    expect(dist(held.learner.genome, start)).toBeLessThan(0.8 * dist(free.learner.genome, start));
+  }, 180_000);
+
+  it("--eval-every scores the start and every N updates on held-out seeds, keeps the best, and resumes to the same result", async () => {
+    const opts = { ...tiny, rounds: 2, evalEvery: 1, evalSeeds: 1 };
+    const log = join(dir, "eval.jsonl");
+    const best = join(dir, "best.json");
+    const whole = await runSelfPlay({ ...opts, log, best });
+    const lines = readFileSync(log, "utf8").trim().split("\n").map((x) => JSON.parse(x) as { round: number; heldOut?: { survival: number }; best?: boolean });
+    expect(lines.map((x) => x.round)).toEqual([0, 1, 2]);
+    for (const x of lines) expect(x.heldOut!.survival).toBeGreaterThanOrEqual(0);
+    expect(lines[0]!.best).toBe(true);
+    const top = Math.max(...lines.map((x) => x.heldOut!.survival));
+    const last = lines.filter((x) => x.best).pop()!;
+    expect(last.heldOut!.survival).toBe(top);
+    expect(existsSync(best)).toBe(true);
+    const state = join(dir, "eval-state.json");
+    await runSelfPlay({ ...opts, state, chunk: 1e-9 });
+    const second = await runSelfPlay({ ...opts, state });
+    expect(core(second.logs[0]!)).toEqual(core(whole.logs[1]!));
+    expect(JSON.parse(readFileSync(state, "utf8")).best).toBe(top);
+  }, 240_000);
+
+  it("leaves the new options out of the resume settings at their defaults", async () => {
+    const state = join(dir, "plain-state.json");
+    await runSelfPlay({ ...tiny, rounds: 1, state });
+    const settings = JSON.parse(readFileSync(state, "utf8")).settings as Record<string, unknown>;
+    for (const k of ["lrDecay", "lrEnd", "anchor", "evalEvery", "evalSeeds"]) expect(k in settings).toBe(false);
   }, 120_000);
 
   it("splits bodies with at least one for main and each opponent", () => {

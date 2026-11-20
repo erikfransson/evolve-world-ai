@@ -137,8 +137,9 @@ const runTasks = (j: Job): Row[] => j.tasks.map(([g, e, s]) => transferEpisode(j
 if (!isMainThread && (workerData as Job | null)?.t11) parentPort!.postMessage(runTasks(workerData as Job));
 
 // Every (learner, env, seed) episode, spread over `threads` workers (inline for one thread). Results are independent of the thread count.
-export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: number, threads: number, pool: PoolEntry[] | null = null, library: Library = {}): Promise<GenomeResult[]> {
-  const seeds = transferSeeds(count);
+// offset skips the first seeds, so a check during training (selfPlay --eval-every) does not reuse the bench's own seeds.
+export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: number, threads: number, pool: PoolEntry[] | null = null, library: Library = {}, offset = 0): Promise<GenomeResult[]> {
+  const seeds = transferSeeds(offset + count).slice(offset);
   const tasks: [number, number, number][] = [];
   for (let g = 0; g < learners.length; g++) for (let e = 0; e < envs.length; e++) for (let s = 0; s < count; s++) tasks.push([g, e, s]);
   const base = { learners, envs: envs.map((e) => e.env), seeds, pool, library, t11: true as const };
