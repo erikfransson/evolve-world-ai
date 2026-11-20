@@ -329,7 +329,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       counts.forEach((n, i) => groups.push({ name: lw.opponents[i]!, count: n, policy: null, learner: memberById(live, lw.opponents[i]!)!.learner! }));
       placeGroups(d, groups.map((g) => g.count)); // fails early on a bad split
       jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.foodReward || o.killReward || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost ? { reward: { ...SURVIVAL_REWARD, poisonCost: o.poisonCost, food: o.foodReward, kill: o.killReward, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
-      meta.push({ regime, names: groups.map((g) => g.name), seconds: d.seconds });
+      meta.push({ regime, names: jobs[jobs.length - 1]!.world.groups.map((g) => g.name), seconds: d.seconds }); // the built world's groups, which end with the hunt dummies
     }
     const results = await pool.play(jobs);
     const rollouts: BodyRollout[] = [];

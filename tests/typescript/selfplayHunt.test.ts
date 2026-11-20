@@ -106,7 +106,7 @@ describe("hunt regime", () => {
   it("selfPlay keeps dummies out of the league and the learner count", async () => {
     const r = await runSelfPlay({ rounds: 1, worlds: 2, regimes: ["hunt"], crowd: 12, seconds: 8, founders: "oracle,rammer", snapshotEvery: 1, sampleCap: 0, quiet: true });
     const log = r.logs[0]!;
-    expect(Object.keys(log.opponents)).not.toContain("dummy");
+    expect(Object.keys(log.opponents).filter((k) => !/^(founder:|h\d)/.test(k))).toEqual([]); // only league members, no dummies (named or not)
     expect(log.bodies).toBeLessThanOrEqual(2 * (12 - 2));
     expect(log.regimes).toEqual({ hunt: 2 });
   }, 120_000);
