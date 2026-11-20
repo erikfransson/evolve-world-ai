@@ -16,7 +16,10 @@ import type { CrowdGroup, CrowdWorld } from "./crowdRollout.ts";
 // an episode length and a start energy chosen so that a body that does not eat dies. Everything here is a function of (regime, seed).
 
 export const REGIMES = ["plains", "hub", "raid", "famine", "blight", "mire", "season", "brawl"] as const;
-export type Regime = (typeof REGIMES)[number];
+// Behaviour-teaching regimes (T11-B). Not in REGIMES, so the default mix, regimeOf and every existing run keep their draws; ask for them with --regimes.
+export const EXTRA_REGIMES = ["ambush", "explore", "predation"] as const;
+export const ALL_REGIMES = [...REGIMES, ...EXTRA_REGIMES] as const;
+export type Regime = (typeof ALL_REGIMES)[number];
 
 // The Live rules the worlds copy from server/src/config.ts liveConfig (a test keeps them equal).
 export const LIVE_RULES = {
@@ -48,7 +51,15 @@ export interface WorldDraw {
   patch: EcoPatch; // apply to envConfig(BLANK_ENV, seed) (configFor does)
   items: ItemSpot[] | null; // explicit start items (hub), else the engine scatters them
   placement: { mode: PlacementMode; clusterSize: number; clusterRadius: number };
+  weak?: number[]; // predation: body indices that start at lowEnergy
+  lowEnergy?: number; // predation: start energy of the weak bodies
 }
+
+// Predation knobs (training only, LIVE_RULES stays as is): the share of bodies that start weak, their start energy as a share of E0, and the
+// energy a kill pays on top of the victim's (Live: 5). Tune once the T11-A sensing audit says whether creatures can see others' energy.
+export const PREDATION = { lowShare: 0.3, lowEnergyShare: 0.3, killEnergy: 60 } as const;
+// Explore knobs: rich patches (count, radius as a share of the short side). The patches never regrow.
+export const EXPLORE = { patches: [3, 4] as [number, number], radius: [0.05, 0.08] as [number, number] } as const;
 
 // Energy a body burns per second while cruising (founder upkeep about 2.1 plus about half thrust at 4/s full-thrust cost). rho is the
 // share of the crowd that this burn could keep alive on the world's food over T: rho = (start food + regrowth x T) x foodEnergy / (crowd x BURN x T).
@@ -67,6 +78,8 @@ interface Spec {
   extra?: (p: EcoPatch, rng: ReturnType<typeof createRng>, d: { seconds: number }) => void;
   hub?: [number, number]; // patch radius as a share of the short side
   raid?: [number, number]; // raiders cluster size
+  capShare?: number; // food cap as a share of the whole food supply (default: the start food), so regrown items may pile up
+  patches?: boolean; // explore: all food in a few far-apart rich patches
 }
 
 // Mean of ecoConfig seasonFactor over one full year with winterFood 0.4: (1 + 0.4) / 2 (a test integrates the engine curve).
@@ -84,6 +97,12 @@ const SPECS: Record<Regime, Spec> = {
   season: { crowd: [16, 30], seconds: [180, 180], area: [60_000, 100_000], rho: [1.2, 1.8], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread",
     extra: (p, _r, d) => { p.eco.seasons = true; p.eco.yearMinutes = d.seconds / 60; p.eco.winterFood = 0.4; } },
   brawl: { crowd: [10, 20], seconds: [120, 120], area: [30_000, 50_000], rho: [1.25, 1.75], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread", ramShare: 0.5 },
+  // Approximation: the engine has no bursts, only one item at a time at a random spot, so ambush is a wide world, little food at the start and
+  // most of it arriving later one item at a time, with the cap high enough that arrivals wait to be found.
+  ambush: { crowd: [12, 20], seconds: [150, 180], area: [120_000, 200_000], rho: [1.25, 1.75], startShare: 0.15, capShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread" },
+  explore: { crowd: [10, 18], seconds: [150, 180], area: [250_000, 400_000], rho: [1.4, 2.0], startShare: 1, poisonPerFood: [0.1, 0.3], mode: "spread", patches: true },
+  predation: { crowd: [12, 20], seconds: [120, 150], area: [30_000, 50_000], rho: [1.3, 1.7], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread",
+    extra: (p) => { p.eco.killEnergy = PREDATION.killEnergy; } },
 };
 
 export const SPEC_OF = (r: Regime): Readonly<Spec> => SPECS[r];
@@ -91,7 +110,7 @@ export const START_ENERGY_SHARE: [number, number] = [0.34, 0.41]; // E0 = T x sh
 
 export function draw(regime: Regime, seed: number): WorldDraw {
   const s = SPECS[regime];
-  const rng = createRng(deriveSeed(seed, 0x5e1f ^ REGIMES.indexOf(regime)));
+  const rng = createRng(deriveSeed(seed, 0x5e1f ^ ALL_REGIMES.indexOf(regime)));
   const crowd = rng.int(s.crowd[1] - s.crowd[0] + 1) + s.crowd[0];
   const seconds = Math.round(rng.range(s.seconds[0], s.seconds[1]));
   const energy = Math.round(seconds * rng.range(START_ENERGY_SHARE[0], START_ENERGY_SHARE[1]) * STILL_UPKEEP);
@@ -108,7 +127,7 @@ export function draw(regime: Regime, seed: number): WorldDraw {
   const per = itemsPerDensity({ world: { width: size[0], height: size[1] } as EcoConfig["world"] });
   const patch: EcoPatch = {
     world: { width: size[0], height: size[1], foodDensity: food / per, poisonDensity: poison / per, foodEnergy: LIVE_RULES.world.foodEnergy, poisonDamage: LIVE_RULES.world.poisonDamage },
-    eco: { maxPopulation: crowd, foodRegrow: regrow / per, foodMaxDensity: food / per, poisonRegrow: 0, poisonMaxDensity: poison / per, collisionDamage: LIVE_RULES.eco.collisionDamage, killEnergy: LIVE_RULES.eco.killEnergy, thinkEvery: LIVE_RULES.eco.thinkEvery },
+    eco: { maxPopulation: crowd, foodRegrow: regrow / per, foodMaxDensity: (s.capShare ? Math.round(total * s.capShare) : food) / per, poisonRegrow: 0, poisonMaxDensity: poison / per, collisionDamage: LIVE_RULES.eco.collisionDamage, killEnergy: LIVE_RULES.eco.killEnergy, thinkEvery: LIVE_RULES.eco.thinkEvery },
     creature: { rayCost: LIVE_RULES.creature.rayCost, neuronCost: LIVE_RULES.creature.neuronCost },
   };
   if (s.ramShare !== undefined) patch.eco.ramShare = s.ramShare;
@@ -127,8 +146,35 @@ export function draw(regime: Regime, seed: number): WorldDraw {
     for (let k = nHub; k < food; k++) items.push({ x: rng.range(20, w - 20), y: rng.range(20, h - 20), kind: HIT_FOOD });
     for (let k = 0; k < poison; k++) items.push({ x: rng.range(20, w - 20), y: rng.range(20, h - 20), kind: HIT_POISON });
   }
+  if (s.patches) {
+    const [w, h] = size;
+    const n = rng.int(EXPLORE.patches[1] - EXPLORE.patches[0] + 1) + EXPLORE.patches[0];
+    const R = rng.range(EXPLORE.radius[0], EXPLORE.radius[1]) * Math.min(w, h);
+    const m = R + 40;
+    let centres: [number, number][] = [];
+    let best = -1; // far apart: best of 30 random sets of centres by the smallest gap
+    for (let t = 0; t < 30; t++) {
+      const c: [number, number][] = Array.from({ length: n }, () => [rng.range(m, w - m), rng.range(m, h - m)]);
+      let gap = Infinity;
+      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) gap = Math.min(gap, Math.hypot(c[a]![0] - c[b]![0], c[a]![1] - c[b]![1]));
+      if (gap > best) { best = gap; centres = c; }
+    }
+    items = [];
+    for (let k = 0; k < food; k++) {
+      const [cx, cy] = centres[k % n]!;
+      const a = rng.next() * 2 * Math.PI, d = R * Math.sqrt(rng.next());
+      items.push({ x: cx + d * Math.cos(a), y: cy + d * Math.sin(a), kind: HIT_FOOD });
+    }
+    for (let k = 0; k < poison; k++) items.push({ x: rng.range(20, w - 20), y: rng.range(20, h - 20), kind: HIT_POISON });
+  }
+  let weak: number[] | undefined;
+  if (regime === "predation") {
+    weak = [];
+    for (let k = 0; k < crowd; k++) if (rng.next() < PREDATION.lowShare) weak.push(k);
+  }
   const clusterSize = s.raid ? rng.int(s.raid[1] - s.raid[0] + 1) + s.raid[0] : 0;
-  return { regime, seed, size, crowd, seconds, energy, rho, food, regrow, poison, patch, items, placement: { mode: s.mode, clusterSize: Math.min(clusterSize, crowd - 1), clusterRadius: 60 } };
+  return { regime, seed, size, crowd, seconds, energy, rho, food, regrow, poison, patch, items, placement: { mode: s.mode, clusterSize: Math.min(clusterSize, crowd - 1), clusterRadius: 60 },
+    ...(weak ? { weak, lowEnergy: Math.round(energy * PREDATION.lowEnergyShare) } : {}) };
 }
 
 // Regime for an episode seed, equal weights.
@@ -173,6 +219,9 @@ export function placeGroups(w: WorldDraw, sizes: readonly number[]): Spot[][] {
   });
 }
 
+// Start energy of body k: E0, or lowEnergy for the weak bodies of a predation draw.
+export const startEnergy = (w: WorldDraw, k: number): number => (w.weak?.includes(k) ? w.lowEnergy! : w.energy);
+
 // A group to play: the league member (name), its learner (plan and genome; a learning group's genome is replaced by its policy's theta),
 // and the policy index it trains (null for a frozen member).
 export interface GroupSpec extends CrowdGroup { learner: Learner }
@@ -182,7 +231,7 @@ export function buildWorld(w: WorldDraw, groups: readonly GroupSpec[]): CrowdWor
   const config = configFor(w);
   const spots = placeGroups(w, groups.map((g) => g.count));
   const hue = speciesList(config)[0]!.hue;
-  const cast: CastMember[] = groups.flatMap((g, i) => spots[i]!.map((s) => ({ species: 0, plan: g.learner.plan, genome: g.learner.genome, x: s.x, y: s.y, heading: s.heading, hue: i === 0 ? 48 : hue < 0 ? 205 : hue, energy: w.energy })));
+  const cast: CastMember[] = groups.flatMap((g, i) => spots[i]!.map((s) => ({ species: 0, plan: g.learner.plan, genome: g.learner.genome, x: s.x, y: s.y, heading: s.heading, hue: i === 0 ? 48 : hue < 0 ? 205 : hue, energy: 0 }))).map((m, k) => ({ ...m, energy: startEnergy(w, k) }));
   return { config, cast, ...(w.items ? { items: w.items } : {}), seconds: w.seconds, groups: groups.map(({ name, count, policy }) => ({ name, count, policy })) };
 }
 
@@ -201,22 +250,24 @@ export interface GateRow {
 }
 export const GATE = { probeMax: 0.45, deadMin: 0.3, deadMax: 0.7 } as const;
 
-export interface PlayResult { lived: number[]; dead: number } // lived share of T per body
+export interface PlayResult { lived: number[]; dead: number; kills: number; food: number } // food: items eaten per body // lived share of T per body
 
 // Plays one drawn world with the given learner per body (round robin from `bodies`); group sizes are all one group.
 export function playWorld(w: WorldDraw, bodies: readonly Learner[], kernels?: SenseKernels): PlayResult {
   const config = configFor(w);
   const spots = placeGroups(w, [w.crowd])[0]!;
   const hue = speciesList(config)[0]!.hue;
-  const cast: CastMember[] = spots.map((s, k) => ({ species: 0, plan: bodies[k % bodies.length]!.plan, genome: bodies[k % bodies.length]!.genome, x: s.x, y: s.y, heading: s.heading, hue: hue < 0 ? 205 : hue, energy: w.energy }));
+  const cast: CastMember[] = spots.map((s, k) => ({ species: 0, plan: bodies[k % bodies.length]!.plan, genome: bodies[k % bodies.length]!.genome, x: s.x, y: s.y, heading: s.heading, hue: hue < 0 ? 205 : hue, energy: startEnergy(w, k) }));
   const k = kernels ?? (config.eco.wasm ? SenseKernels.create(config) : null) ?? undefined;
   const eco = new Ecosystem(config, null, { cast, items: w.items ?? undefined, kernels: k });
   const ticks = Math.round(w.seconds / config.dt);
   const diedAt = new Array<number>(w.crowd).fill(ticks);
   let tick = 0;
-  eco.onDeath = (m) => { if (m.id < w.crowd) diedAt[m.id] = tick; };
+  let eaten = 0;
+  eco.onDeath = (m) => { if (m.id < w.crowd) { diedAt[m.id] = tick; eaten += m.eaten; } };
   for (let t = 0; t < ticks; t++) { tick = t + 1; eco.step(); }
-  return { lived: diedAt.map((d) => d / ticks), dead: diedAt.filter((d) => d < ticks).length / w.crowd };
+  for (const m of eco.members) if (m.id < w.crowd) eaten += m.eaten;
+  return { lived: diedAt.map((d) => d / ticks), dead: diedAt.filter((d) => d < ticks).length / w.crowd, kills: eco.kills, food: eaten / w.crowd };
 }
 
 const mean = (a: readonly number[]): number => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);

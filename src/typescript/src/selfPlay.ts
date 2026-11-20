@@ -39,7 +39,7 @@ import { LONG_HORIZON_GAMMA, Ppo } from "./sim/rl/ppo.ts";
 import type { PpoOptions } from "./sim/rl/ppo.ts";
 import { assertSameSettings } from "./sim/rl/resume.ts";
 import { HELD_BASE } from "./sim/rl/trainer.ts";
-import { REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, placeGroups } from "./sim/rl/selfplayWorlds.ts";
+import { ALL_REGIMES, REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, placeGroups } from "./sim/rl/selfplayWorlds.ts";
 import type { GroupSpec, Regime } from "./sim/rl/selfplayWorlds.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
 import { loadLearners } from "./t11Bench.ts";
@@ -333,7 +333,7 @@ function main(): Promise<void> {
     },
   });
   const regimes = values.regimes!.split(",") as Regime[];
-  for (const r of regimes) if (!REGIMES.includes(r)) fail(`unknown regime "${r}" (${REGIMES.join(", ")})`);
+  for (const r of regimes) if (!ALL_REGIMES.includes(r)) fail(`unknown regime "${r}" (${ALL_REGIMES.join(", ")})`);
   const ckpt = parseCkpts(values.ckpt, false);
   if (typeof ckpt === "string") fail(ckpt);
   if ((ckpt as number[]).length && !values["ckpt-dir"]) fail("--ckpt needs --ckpt-dir");
