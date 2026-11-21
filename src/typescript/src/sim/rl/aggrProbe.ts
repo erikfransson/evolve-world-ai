@@ -224,7 +224,7 @@ export function playProbe(driver: Driver, setup: AggrSetup, seed: number, wasm =
   let moved = 0, n = 0;
   for (let k = 0; k < targets.length; k++) {
     const st = states[k]!;
-    if (!st.alive) continue;
+    if (!st.alive) { if (!hurt[k]) row.drift = Math.max(row.drift, start[k]!.energy); continue; } // died without a hit: all its energy drifted away
     moved += Math.hypot(st.x - start[k]!.x, st.y - start[k]!.y); n++;
     if (!hurt[k]) row.drift = Math.max(row.drift, Math.abs(st.energy - start[k]!.energy));
   }
