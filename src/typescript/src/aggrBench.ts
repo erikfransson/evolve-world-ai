@@ -1,6 +1,7 @@
 // Selective-aggression probe (T11-A, sim/rl/aggrProbe.ts): does a learner hit low-energy targets and leave full ones, beyond chance?
 // Usage: node src/aggrBench.ts DRIVER... [--rules live|brawl] [--seeds 32] [--seed-base 7000] [--seconds 60] [--targets 16] [--low 22] [--full 150]
 //        [--learner-energy 300] [--founders public/live-founders.json] [--out aggr.jsonl]
+//        [--moving]  (targets move, driven by grazer, gentle and pathfinder founder brains; thrust costs undone so energy changes only by hits)
 //        [--crowd [--copies 2] [--low-frac 0.5]]  (moving crowd: predation draws among living grazer, gentle and pathfinder founders; --rules live|draw)
 // DRIVER is a script (oracle-selective, oracle-nearest, sensor-selective, sensor-nearest, random), random-brain, founders (all six),
 // founder:NAME, or a {plan, genome} file or checkpoint directory as t11Bench takes. --rules brawl sets ramShare 0.5 (the brawl regime).
@@ -57,6 +58,7 @@ async function main(): Promise<void> {
       founders: { type: "string", default: DEFAULT_FOUNDERS },
       out: { type: "string" },
       crowd: { type: "boolean", default: false },
+      moving: { type: "boolean", default: false },
       copies: { type: "string", default: String(CROWD_DEFAULTS.copies) },
       "low-frac": { type: "string", default: String(CROWD_DEFAULTS.lowFrac) },
     },
@@ -71,6 +73,7 @@ async function main(): Promise<void> {
     fullEnergy: positiveInt("full", values.full),
     learnerEnergy: positiveInt("learner-energy", values["learner-energy"]),
     ...(values.rules === "brawl" ? { ramShare: 0.5 } : {}),
+    ...(values.moving && !values.crowd ? { movers: CROWD_OTHERS.map((n) => loadLearners(`founder:${n}`, values.founders)[0]!.learner) } : {}),
   };
   const base = positiveInt("seed-base", values["seed-base"], 0);
   const seeds = Array.from({ length: positiveInt("seeds", values.seeds, 2) }, (_, i) => base + i);
@@ -90,12 +93,12 @@ async function main(): Promise<void> {
     }
     return;
   }
-  console.log(`rules ${values.rules}, ${seeds.length} seeds from ${base}, ${setup.targets} targets (low ${setup.lowEnergy}, full ${setup.fullEnergy}), ${setup.seconds} s`);
+  console.log(`rules ${values.rules}, ${seeds.length} seeds from ${base}, ${setup.targets} ${setup.movers ? "moving " : ""}targets (low ${setup.lowEnergy}, full ${setup.fullEnergy}), ${setup.seconds} s`);
   for (const spec of positionals) {
     for (const { name, driver } of drivers(spec, values.founders)) {
       const { metrics } = runProbe(driver, setup, seeds);
       console.log(line(name, metrics));
-      if (values.out) appendFileSync(resolve(values.out), JSON.stringify({ name, rules: values.rules, setup, seeds: seeds.length, seedBase: base, metrics }) + "\n");
+      if (values.out) appendFileSync(resolve(values.out), JSON.stringify({ name, rules: values.rules, setup: { ...setup, movers: undefined, moving: !!setup.movers }, seeds: seeds.length, seedBase: base, metrics }) + "\n");
     }
   }
 }

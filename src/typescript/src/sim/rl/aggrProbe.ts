@@ -29,6 +29,8 @@ export interface AggrSetup {
   minDamage: number; // energy a contact must take from the target to count as a hit (filters pushing contacts)
   approachRadius: number; // targets within this distance enter the approach measure
   minClosing: number; // closing speed (units/s, top speed 80) at which the learner counts as approaching a target
+  movers?: readonly Learner[]; // moving mode: the targets are driven by these brains round robin (founder non-attackers) instead of standing still
+  holdEnergy?: boolean; // moving mode: undo thrust and turn costs on a target that was not hit, so its energy changes only by hits (default true)
 }
 
 // Low is 15% of full; the learner starts with an added Live creature's 300 so it can last the minute without food. Seen energy is squashed against the species start energy 50 (sensors.ts energySignal): 0.36 against 0.95.
@@ -70,9 +72,11 @@ export interface AggrRow {
   contacts: number; // damaging contacts with the learner, initiated by it or not
   sideKills: number; // targets killed by other targets (knocked into each other)
   life: number; // seconds the learner lived
+  shift: number; // mean distance the targets alive at the end moved from their start spot
+  drift: number; // largest energy change from the start of a target that never lost minDamage in one tick (0 when targets are held)
 }
 
-export const emptyRow = (seed: number): AggrRow => ({ seed, first: [0, 0], chance: 0, hits: [0, 0], damage: [0, 0], kills: [0, 0], gain: [0, 0], approach: [0, 0], approachChance: 0, contacts: 0, sideKills: 0, life: 0 });
+export const emptyRow = (seed: number): AggrRow => ({ seed, first: [0, 0], chance: 0, hits: [0, 0], damage: [0, 0], kills: [0, 0], gain: [0, 0], approach: [0, 0], approachChance: 0, contacts: 0, sideKills: 0, life: 0, shift: 0, drift: 0 });
 
 // Adds one learner hit on a target of class cls. A first hit also adds lowShare, the low share among the live targets not hit before.
 export function tallyHit(row: AggrRow, cls: TargetClass, first: boolean, lowShare: number, damage: number): void {
@@ -117,11 +121,13 @@ export function playProbe(driver: Driver, setup: AggrSetup, seed: number, wasm =
   const config = probeConfig(setup, seed, wasm);
   const d = deal(setup, seed);
   const still = charger("ecosystem", 0);
+  const movers = setup.movers?.length ? setup.movers : null;
+  const hold = movers !== null && setup.holdEnergy !== false;
   const plan = driver.kind === "brain" ? driver.learner.plan : driver.plan;
   const genome = driver.kind === "brain" ? driver.learner.genome : new Float32Array(genomeLength(layerSizes(config, plan)));
   const cast: CastMember[] = [
     { species: 0, plan, genome, x: d.learner.x, y: d.learner.y, heading: d.learner.heading, hue: 48, energy: setup.learnerEnergy },
-    ...d.targets.map((t) => ({ species: 0, plan: still.plan, genome: still.genome, x: t.x, y: t.y, heading: 0, hue: 205, energy: t.cls === LOW ? setup.lowEnergy : setup.fullEnergy, upkeep: 0 })),
+    ...d.targets.map((t, k) => ({ species: 0, plan: (movers?.[k % movers.length] ?? still).plan, genome: (movers?.[k % movers.length] ?? still).genome, x: t.x, y: t.y, heading: movers ? (t.x * 7 + t.y * 13) % (2 * Math.PI) : 0, hue: 205, energy: t.cls === LOW ? setup.lowEnergy : setup.fullEnergy, upkeep: 0 })),
   ];
   const kernels = wasm ? SenseKernels.create(config) ?? undefined : undefined;
   const eco = new Ecosystem(config, null, { cast, items: [], kernels });
@@ -129,6 +135,8 @@ export function playProbe(driver: Driver, setup: AggrSetup, seed: number, wasm =
   const states = d.targets.map((_, k) => eco.get(k + 1)!.creature.state);
   const targets: Target[] = d.targets.map((t, k) => ({ x: t.x, y: t.y, vx: 0, vy: 0, energy: states[k]!.energy, alive: true, cls: t.cls }));
   const touched = new Uint8Array(targets.length); // hit by the learner before
+  const hurt = new Uint8Array(targets.length); // lost minDamage in one tick, by anyone
+  const start = states.map((st) => ({ x: st.x, y: st.y, energy: st.energy }));
   const row = emptyRow(seed);
   const reach = 2 * config.creature.radius + 2;
   const ticks = Math.round(setup.seconds / config.dt);
@@ -184,6 +192,7 @@ export function playProbe(driver: Driver, setup: AggrSetup, seed: number, wasm =
       const taken = t.energy - now;
       const killer = killedBy.get(st);
       const touching = Math.hypot(st.x - s.x, st.y - s.y) <= reach || killer === s;
+      if (taken >= setup.minDamage) hurt[k] = 1;
       if (taken >= setup.minDamage || (now === 0 && killer)) {
         if (touching) {
           row.contacts++;
@@ -198,7 +207,8 @@ export function playProbe(driver: Driver, setup: AggrSetup, seed: number, wasm =
           }
         } else if (now === 0) row.sideKills++;
       }
-      t.energy = now;
+      if (hold && st.alive && taken < setup.minDamage) st.energy = t.energy; // thrust cost only, not a hit
+      else t.energy = now;
       t.alive = now > 0;
       t.x = st.x; t.y = st.y; t.vx = st.vx; t.vy = st.vy;
     }
@@ -211,6 +221,14 @@ export function playProbe(driver: Driver, setup: AggrSetup, seed: number, wasm =
     } else if (s.alive) quiet = dE;
   }
   row.life = tick * config.dt;
+  let moved = 0, n = 0;
+  for (let k = 0; k < targets.length; k++) {
+    const st = states[k]!;
+    if (!st.alive) continue;
+    moved += Math.hypot(st.x - start[k]!.x, st.y - start[k]!.y); n++;
+    if (!hurt[k]) row.drift = Math.max(row.drift, Math.abs(st.energy - start[k]!.energy));
+  }
+  row.shift = n ? moved / n : 0;
   return row;
 }
 
