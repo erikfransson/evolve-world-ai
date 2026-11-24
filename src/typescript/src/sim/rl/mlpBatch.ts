@@ -9,6 +9,7 @@ import { fastTanh } from "../brain.ts";
 export class SparseRows {
   readonly offs: Int32Array;
   readonly idx: Uint16Array;
+  readonly val: Float64Array; // obs value of each entry (exact), so the layer-0 loops skip the scattered obs read
 
   constructor(obs: Float32Array, n: number, stride: number) {
     if (stride > 0xffff) throw new Error("stride too large");
@@ -16,10 +17,17 @@ export class SparseRows {
     let count = 0;
     for (let k = 0; k < n * stride; k++) if (obs[k] !== 0) count++;
     this.idx = new Uint16Array(count);
+    this.val = new Float64Array(count);
     let at = 0;
     for (let r = 0; r < n; r++) {
       const base = r * stride;
-      for (let i = 0; i < stride; i++) if (obs[base + i] !== 0) this.idx[at++] = i;
+      for (let i = 0; i < stride; i++) {
+        const v = obs[base + i]!;
+        if (v !== 0) {
+          this.val[at] = v;
+          this.idx[at++] = i;
+        }
+      }
       this.offs[r + 1] = at;
     }
   }
@@ -76,6 +84,7 @@ export class MlpBatch {
   private first(params: Float32Array | Float64Array, obs: Float32Array, stride: number, sp: SparseRows): number {
     const { sizes, used } = this;
     const idx = sp.idx;
+    const val = sp.val;
     const nIn = sizes[0]!;
     const nOut = sizes[1]!;
     const dst = this.acts[1]!;
@@ -83,7 +92,6 @@ export class MlpBatch {
     const hidden = sizes.length > 2;
     const count = hidden ? nOut : used;
     for (let s = 0; s < this.m; s++) {
-      const base = this.rowId[s]! * stride;
       const k0 = this.from[s]!;
       const k1 = this.to[s]!;
       const o = s * nOut;
@@ -99,7 +107,7 @@ export class MlpBatch {
         const r3 = r2 + nIn;
         for (let k = k0; k < k1; k++) {
           const i = idx[k]!;
-          const v = obs[base + i]!;
+          const v = val[k]!;
           s0 += params[r0 + i]! * v;
           s1 += params[r1 + i]! * v;
           s2 += params[r2 + i]! * v;
@@ -119,7 +127,7 @@ export class MlpBatch {
       }
       for (; j < count; j++) {
         let sum = params[bias + j]!;
-        for (let k = k0; k < k1; k++) sum += params[j * nIn + idx[k]!]! * obs[base + idx[k]!]!;
+        for (let k = k0; k < k1; k++) sum += params[j * nIn + idx[k]!]! * val[k]!;
         dst[o + j] = hidden ? fastTanh(sum) : sum;
       }
     }
@@ -252,15 +260,15 @@ export class MlpBatch {
     const rows = this.sizes.length > 2 ? nOut : this.used;
     const d = this.deltas[1]!;
     const idx = sp.idx;
+    const val = sp.val;
     for (let j = 0; j < rows; j++) for (let i = 0; i < nIn; i++) wt[i * nOut + j] = grad[at + j * nIn + i]!;
     for (let s = 0; s < this.m; s++) {
-      const base = this.rowId[s]! * stride;
       const k1 = this.to[s]!;
       const o = s * nOut;
       for (let j = 0; j < rows; j++) grad[bias + j] += d[o + j]!;
       for (let k = this.from[s]!; k < k1; k++) {
         const i = idx[k]!;
-        const v = obs[base + i]!;
+        const v = val[k]!;
         const w = i * nOut;
         for (let j = 0; j < rows; j++) wt[w + j] += d[o + j]! * v;
       }
