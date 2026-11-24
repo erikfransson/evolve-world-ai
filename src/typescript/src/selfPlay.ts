@@ -27,7 +27,7 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { fail, finiteNumber, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
+import { fail, finiteNumber, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import { parseFounders } from "./live/founders.ts";
 import { layerSizes, genomeLength } from "./sim/brain.ts";
 import { BLANK_ENV, poolLearner } from "./sim/rl/env.ts";
@@ -53,10 +53,13 @@ const FOUNDERS_FILE = fileURLToPath(new URL("../public/live-founders.json", impo
 export type { CrowdPool, RoundLog };
 export { EVAL_SEED_OFFSET, splitBodies };
 
-// Founders-env scores of a learner on the held-out check's seeds.
+let heldLibrary: ReturnType<typeof loadLibraryFile> | null = null;
+
+// Founders-env scores of a learner on the held-out check's seeds, against the founder rivals as t11Bench plays them.
 export async function heldOutScore(l: Learner, seeds: number, threads: number): Promise<HeldScore> {
   const envs = foundersEnvs();
-  const [g] = await scoreEnvs([l], envs, seeds, threads, null, {}, EVAL_SEED_OFFSET);
+  heldLibrary ??= loadLibraryFile(undefined);
+  const [g] = await scoreEnvs([l], envs, seeds, threads, null, heldLibrary, EVAL_SEED_OFFSET);
   return foundersScores(g!, envs);
 }
 
