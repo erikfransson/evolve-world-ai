@@ -4,7 +4,7 @@
 // Usage: node src/selfPlay.ts [--from founder:grazer | file:PATH | pool:N | design:ID] [--rounds 200] [--worlds 4] [--seed 1] [--regimes plains,famine,brawl]
 //        [--founders all|none|ID,ID] [--evolved FILE:REALM,FILE:REALM] [--evolved-per 2] [--single] [--crowd N] [--seconds S]
 //        [--gamma 0.9997] [--lambda 0.995] [--sample-cap 16384] [--return-norm] [--epochs 2] [--minibatch 256] [--lr 0.003] [--critic-lr 0.003] [--hidden 32]
-//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--eval-every 0 --eval-seeds 16 --best FILE] [--avg-every N --avg-keep K] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
+//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--eval-every 0 --eval-seeds 16 --eval-set founders|validation --best FILE] [--avg-every N --avg-keep K] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
 // --from as rlTrain (founder:ID is a name of public/live-founders.json). The league holds main (trained), the history snapshots and the --founders
 // (default all) and --evolved creatures as frozen members; --evolved reads the groups of a saveCreatures.ts output (the first --evolved-per of each realm).
 // --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
@@ -23,6 +23,7 @@
 // --eval-every N plays the Founders envs (t11Bench part 2, with the mean action) on --eval-seeds seeds disjoint from t11Bench's every N main updates and at the start,
 // logs it as heldOut (a line with round 0 for the start) and with --best FILE writes the learner with the best held-out survival so far there. Its CPU counts in cpu.
 // --avg-every N --avg-keep K snapshots the weights every N main updates and writes DIR/<n>-avg.json, the mean of the last K snapshots, next to each checkpoint (training is unchanged).
+// --eval-set validation checks on the generated Founders-like family of sim/rl/validationEnvs.ts (its own seeds, --eval-seeds per env) instead of the Founders envs (default).
 // World seeds are a function of --seed and the world counter (below HELD_BASE), so a run is deterministic and a resumed run equals an uninterrupted one.
 
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
@@ -32,17 +33,17 @@ import { fail, finiteNumber, loadPoolFile, positiveInt, prepareOut, strictArgs }
 import { parseFounders } from "./live/founders.ts";
 import { layerSizes, genomeLength } from "./sim/brain.ts";
 import { BLANK_ENV, poolLearner } from "./sim/rl/env.ts";
-import type { Learner } from "./sim/rl/env.ts";
+import type { Learner, Library } from "./sim/rl/env.ts";
 import { DESIGN_PANEL, designLearner } from "./sim/rl/designPanel.ts";
-import { checkLearner, serialiseLearner } from "./sim/rl/library.ts";
+import { checkLearner, serialiseLearner, withFounders } from "./sim/rl/library.ts";
 import { SURVIVAL_REWARD } from "./sim/rl/crowdRollout.ts";
 import { standings } from "./sim/rl/league.ts";
 import type { League } from "./sim/rl/league.ts";
 import { assertSameSettings } from "./sim/rl/resume.ts";
 import { CORE_DEFAULTS, SelfPlayCore, splitBodies } from "./sim/rl/selfplayCore.ts";
 import type { CoreOptions, CoreState, CrowdPool, FixedMember, RoundLog } from "./sim/rl/selfplayCore.ts";
-import { EVAL_SEED_OFFSET, foundersEnvs, foundersScores } from "./sim/rl/heldScore.ts";
-import type { HeldScore } from "./sim/rl/heldScore.ts";
+import { EVAL_SEED_OFFSET, EVAL_SETS, evalEnvs, evalSeedBase, foundersScores } from "./sim/rl/heldScore.ts";
+import type { EvalSet, HeldScore } from "./sim/rl/heldScore.ts";
 import { ALL_REGIMES, REGIMES, configFor, draw } from "./sim/rl/selfplayWorlds.ts";
 import type { Regime } from "./sim/rl/selfplayWorlds.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
@@ -54,15 +55,15 @@ const FOUNDERS_FILE = fileURLToPath(new URL("../public/live-founders.json", impo
 export type { CrowdPool, RoundLog };
 export { EVAL_SEED_OFFSET, splitBodies };
 
-// Founders-env scores of a learner on the held-out check's seeds.
-export async function heldOutScore(l: Learner, seeds: number, threads: number): Promise<HeldScore> {
-  const envs = foundersEnvs();
-  const [g] = await scoreEnvs([l], envs, seeds, threads, null, {}, EVAL_SEED_OFFSET);
+// Founders-env (or validation family) scores of a learner on the held-out check's seeds.
+export async function heldOutScore(l: Learner, seeds: number, threads: number, set: EvalSet = "founders", library: Library = {}): Promise<HeldScore> {
+  const envs = evalEnvs(set);
+  const [g] = await scoreEnvs([l], envs, seeds, threads, null, library, EVAL_SEED_OFFSET, evalSeedBase(set));
   return foundersScores(g!, envs);
 }
 
 // The new options join the resume settings only when set, so states saved before they existed still resume.
-const OPTIONAL_DEFAULTS = { killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, avgEvery: 0, avgKeep: 0 } as const;
+const OPTIONAL_DEFAULTS = { killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, avgEvery: 0, avgKeep: 0, evalSet: "founders" } as const;
 
 export interface SelfPlayOptions extends CoreOptions {
   from: string;
@@ -70,6 +71,7 @@ export interface SelfPlayOptions extends CoreOptions {
   founders: string; // "all", "none" or ids
   evolved: string; // FILE:REALM,...
   evolvedPer: number;
+  evalSet: EvalSet; // envs of the held-out check
   best?: string; // file for the best learner by the held-out check
   state?: string;
   ckpt: readonly number[];
@@ -83,7 +85,7 @@ export interface SelfPlayOptions extends CoreOptions {
 }
 
 export const DEFAULT_OPTIONS: SelfPlayOptions = {
-  ...CORE_DEFAULTS, from: "founder:grazer", rounds: 200, founders: "all", evolved: "", evolvedPer: 2, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1,
+  ...CORE_DEFAULTS, from: "founder:grazer", rounds: 200, founders: "all", evolved: "", evolvedPer: 2, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1, evalSet: "founders",
 };
 
 export interface SelfPlayResult {
@@ -150,15 +152,16 @@ export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, given?: C
 async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayResult> {
   const start = startLearner(o.from, o.foundersFile, o.pool);
   const glen = (plan: Learner["plan"]): number => genomeLength(layerSizes(configFor(draw("plains", 1)), plan));
+  const library = withFounders({}, parseFounders(JSON.parse(readFileSync(o.foundersFile, "utf8")))); // the check's founder rivals are the Live founders, as in t11Bench (an empty library plays random rivals)
   const hooks = {
-    score: (l: Learner, seeds: number) => heldOutScore(l, seeds, o.threads),
+    score: (l: Learner, seeds: number) => heldOutScore(l, seeds, o.threads, o.evalSet, library),
     onBest: (l: Learner) => { if (o.best) writeFileAtomic(resolve(o.best), JSON.stringify(serialiseLearner(l)) + "\n"); },
   };
   const core = new SelfPlayCore(o, start, fixedMembers(o), pool, hooks);
   const members = core.league.members.map((m) => m.id);
   let cpu = 0;
   const settings: Record<string, unknown> = { ...o, state: undefined, ckpt: undefined, ckptDir: undefined, chunk: undefined, log: undefined, rounds: undefined, quiet: undefined, best: undefined, regimes: [...o.regimes], plan: start.plan, genomeLength: start.genome.length, league: core.league.config, members };
-  for (const [k, v] of Object.entries(OPTIONAL_DEFAULTS)) if (settings[k] === v || (k === "evalSeeds" && !o.evalEvery)) delete settings[k];
+  for (const [k, v] of Object.entries(OPTIONAL_DEFAULTS)) if (settings[k] === v || ((k === "evalSeeds" || k === "evalSet") && !o.evalEvery)) delete settings[k];
   if (o.state && existsSync(o.state)) {
     const saved = JSON.parse(readFileSync(o.state, "utf8")) as CoreState & { settings: unknown; cpu: number };
     const s = saved.settings as { members?: string[] };
@@ -229,7 +232,7 @@ function main(): Promise<void> {
       gamma: { type: "string", default: String(DEFAULT_OPTIONS.gamma) }, lambda: { type: "string", default: String(DEFAULT_OPTIONS.lambda) }, "sample-cap": { type: "string", default: String(DEFAULT_OPTIONS.sampleCap) },
       "return-norm": { type: "boolean", default: false }, "every-tick": { type: "string", default: "1" }, "food-reward": { type: "string", default: "0" }, "kill-reward": { type: "string", default: "0" }, "energy-shaping": { type: "string", default: "0" }, "energy-reward": { type: "string", default: "0" }, "poison-cost": { type: "string", default: String(SURVIVAL_REWARD.poisonCost) }, epochs: { type: "string", default: "2" }, minibatch: { type: "string", default: "256" }, lr: { type: "string", default: String(DEFAULT_OPTIONS.lr) },
       "critic-lr": { type: "string", default: String(DEFAULT_OPTIONS.criticLr) }, hidden: { type: "string", default: "32" }, entropy: { type: "string", default: "0" },
-      "lr-decay": { type: "string", default: "0" }, "lr-end": { type: "string", default: "1" }, anchor: { type: "string", default: "0" }, "eval-every": { type: "string", default: "0" }, "eval-seeds": { type: "string", default: "16" }, best: { type: "string" },
+      "lr-decay": { type: "string", default: "0" }, "lr-end": { type: "string", default: "1" }, anchor: { type: "string", default: "0" }, "eval-every": { type: "string", default: "0" }, "eval-seeds": { type: "string", default: "16" }, "eval-set": { type: "string", default: "founders" }, best: { type: "string" },
       "avg-every": { type: "string", default: "0" }, "avg-keep": { type: "string", default: "0" }, "snapshot-every": { type: "string", default: "250" }, threads: { type: "string", default: "1" }, state: { type: "string" }, ckpt: { type: "string" }, "ckpt-dir": { type: "string" },
       chunk: { type: "string", default: "0" }, log: { type: "string" }, out: { type: "string" }, "founders-file": { type: "string" }, pool: { type: "string" },
     },
@@ -251,7 +254,7 @@ function main(): Promise<void> {
     epochs: positiveInt("epochs", values.epochs), minibatch: positiveInt("minibatch", values.minibatch), lr: finiteNumber("lr", values.lr, Number.MIN_VALUE), criticLr: finiteNumber("critic-lr", values["critic-lr"], Number.MIN_VALUE),
     hidden: positiveInt("hidden", values.hidden), entropy: finiteNumber("entropy", values.entropy, 0),
     lrDecay: positiveInt("lr-decay", values["lr-decay"], 0), lrEnd: finiteNumber("lr-end", values["lr-end"], Number.MIN_VALUE, 1), anchor: finiteNumber("anchor", values.anchor, 0),
-    evalEvery: positiveInt("eval-every", values["eval-every"], 0), evalSeeds: positiveInt("eval-seeds", values["eval-seeds"]), best: values.best, snapshotEvery: positiveInt("snapshot-every", values["snapshot-every"]), avgEvery: positiveInt("avg-every", values["avg-every"], 0), avgKeep: positiveInt("avg-keep", values["avg-keep"], 0),
+    evalEvery: positiveInt("eval-every", values["eval-every"], 0), evalSeeds: positiveInt("eval-seeds", values["eval-seeds"]), evalSet: (EVAL_SETS as readonly string[]).includes(values["eval-set"]!) ? (values["eval-set"] as EvalSet) : fail(`--eval-set must be ${EVAL_SETS.join(" or ")}`), best: values.best, snapshotEvery: positiveInt("snapshot-every", values["snapshot-every"]), avgEvery: positiveInt("avg-every", values["avg-every"], 0), avgKeep: positiveInt("avg-keep", values["avg-keep"], 0),
     threads: positiveInt("threads", values.threads), state: values.state, ckpt: ckpt as number[], ckptDir: values["ckpt-dir"], chunk: finiteNumber("chunk", values.chunk, 0), log: values.log, pool: values.pool,
     ...(values["founders-file"] ? { foundersFile: values["founders-file"] } : {}),
   };

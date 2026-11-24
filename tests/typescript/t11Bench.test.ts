@@ -1,7 +1,7 @@
 import { BLANK_ENV, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import { TRANSFER_BASE } from "../../src/typescript/src/sim/rl/transfer.ts";
 import type { BatteryEnv } from "../../src/typescript/src/sim/rl/transfer.ts";
-import { foundersEnvs, parseBenchArgs, pairedTransfer, scoreEnvs, transferScores } from "../../src/typescript/src/t11Bench.ts";
+import { foundersEnvs, parseBenchArgs, pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "../../src/typescript/src/t11Bench.ts";
 
 const TINY: BatteryEnv[] = [{ env: { ...BLANK_ENV, id: "t-tiny", size: [200, 200], food: 3, poison: 2, seconds: 3 }, group: "small" }];
 
@@ -23,5 +23,18 @@ describe("t11Bench", () => {
     expect(pairedTransfer(a!, b!, TINY).all!.survival.mean).toBe(0);
     expect(TRANSFER_BASE).toBeGreaterThan(0);
     expect(Array.isArray(foundersEnvs())).toBe(true);
+  });
+});
+
+describe("t11Bench zero-food starvation share", () => {
+  it("is the share of episodes that end in a death before the first bite, per env and over all", async () => {
+    const starve: BatteryEnv = { env: { ...BLANK_ENV, id: "t-starve", size: [300, 300], food: 0, poison: 0, seconds: 120, learnerEnergy: 5, reward: { survive: 1 } }, group: "small" };
+    const fed: BatteryEnv = { env: { ...BLANK_ENV, id: "t-fed", size: [200, 200], food: 3, poison: 0, seconds: 1 }, group: "small" };
+    const l = randomLearner(starve.env, 3);
+    const [g] = await scoreEnvs([l], [starve, fed], 4, 1);
+    const z = zeroFoodShares(g!, [starve, fed]);
+    expect(z["t-starve"]).toBe(1); // no food in the world and 5 energy: every episode ends in starvation
+    expect(z["t-fed"]).toBe(0); // 1 s is too short to die
+    expect(z.all).toBe(0.5);
   });
 });

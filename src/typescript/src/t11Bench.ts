@@ -1,9 +1,11 @@
 // T11 fixed benchmark: absolute measures of a learner that do not depend on any training opponent. One jsonl line per learner.
-// Usage: node src/t11Bench.ts LEARNER... [--out bench.jsonl] [--baseline LEARNER] [--seeds 64] [--threads 2] [--live [--worlds 3] [--copies 6] [--founder-copies 800] [--live-seconds 240]]
+// Usage: node src/t11Bench.ts LEARNER... [--out bench.jsonl] [--baseline LEARNER] [--seeds 64] [--threads 2] [--val] [--live [--worlds 3] [--copies 6] [--founder-copies 800] [--live-seconds 240]]
 //        [--founders public/live-founders.json] [--pool FILE] [--library FILE]
 // LEARNER is a {plan, genome} file (rlTrain/rlGrad output or a creature file), a directory of them (a --ckpt-dir, files sorted by number), or founder:NAME from the founders file.
 // Parts: (1) transfer battery of sim/rl/transfer.ts on TRANSFER_BASE seeds (survival, food/min, poison/min per scope bigger, small, long and "all");
 // (2) envs tagged "founders" in envs.ts, if any exist; (3) --live: the learner's copies inserted into a server LiveWorld seeded with founder copies (as docs/rl-notes/probes/b8-live.ts).
+// The founders line also has zeroFood: the share of episodes ended by a death before the first bite, per env and "all".
+// --val also scores the generated validation family (sim/rl/validationEnvs.ts, --seeds per env, its own seed block) as the "validation" line.
 // --baseline scores that learner on the same seeds and worlds too and prints paired differences (learner minus baseline) per measure.
 
 import { existsSync, readFileSync, readdirSync, statSync, appendFileSync } from "node:fs";
@@ -13,10 +15,11 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import type { EnvSpec, Learner, Library } from "./sim/rl/env.ts";
 import { checkLearner } from "./sim/rl/library.ts";
-import { METRICS, TRANSFER_BASE, batteryEnvs, mean, pairedDifference, summarise, tInterval, transferEpisode, transferSeeds } from "./sim/rl/transfer.ts";
+import { METRICS, TRANSFER_BASE, batteryEnvs, mean, pairedDifference, summarise, tInterval, transferEpisode } from "./sim/rl/transfer.ts";
 import type { BatteryEnv, Ci, GenomeResult, Metric, PerSeed } from "./sim/rl/transfer.ts";
 import type { PoolEntry } from "./sim/seedPool.ts";
 import { FOUNDERS_TAG, foundersEnvs, foundersScores } from "./sim/rl/heldScore.ts";
+import { VALIDATION_SEED_BASE, validationEnvs } from "./sim/rl/validationEnvs.ts";
 export { FOUNDERS_TAG, foundersEnvs, foundersScores };
 
 export const MEASURES = ["survival", "foodPerMin", "poisonPerMin"] as const satisfies readonly Metric[];
@@ -41,6 +44,7 @@ export interface BenchArgs {
   baseline?: string;
   seeds: number;
   threads: number;
+  val: boolean;
   live: boolean;
   worlds: number;
   copies: number;
@@ -60,6 +64,7 @@ export function parseBenchArgs(argv: string[]): BenchArgs {
       baseline: { type: "string" },
       seeds: { type: "string", default: "64" },
       threads: { type: "string", default: "2" },
+      val: { type: "boolean", default: false },
       live: { type: "boolean", default: false },
       worlds: { type: "string", default: "3" },
       copies: { type: "string", default: "6" },
@@ -77,6 +82,7 @@ export function parseBenchArgs(argv: string[]): BenchArgs {
     baseline: values.baseline,
     seeds: positiveInt("seeds", values.seeds, 2),
     threads: positiveInt("threads", values.threads),
+    val: values.val,
     live: values.live,
     worlds: positiveInt("worlds", values.worlds),
     copies: positiveInt("copies", values.copies),
@@ -136,8 +142,8 @@ if (!isMainThread && (workerData as Job | null)?.t11) parentPort!.postMessage(ru
 
 // Every (learner, env, seed) episode, spread over `threads` workers (inline for one thread). Results are independent of the thread count.
 // offset skips the first seeds, so a check during training (selfPlay --eval-every) does not reuse the bench's own seeds.
-export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: number, threads: number, pool: PoolEntry[] | null = null, library: Library = {}, offset = 0): Promise<GenomeResult[]> {
-  const seeds = transferSeeds(offset + count).slice(offset);
+export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: number, threads: number, pool: PoolEntry[] | null = null, library: Library = {}, offset = 0, seedBase = TRANSFER_BASE): Promise<GenomeResult[]> {
+  const seeds = Array.from({ length: count }, (_, k) => seedBase + offset + k);
   const tasks: [number, number, number][] = [];
   for (let g = 0; g < learners.length; g++) for (let e = 0; e < envs.length; e++) for (let s = 0; s < count; s++) tasks.push([g, e, s]);
   const base = { learners, envs: envs.map((e) => e.env), seeds, pool, library, t11: true as const };
@@ -173,6 +179,11 @@ export function transferScores(g: GenomeResult, envs: BatteryEnv[]): Transfer {
   return { all: pick(s.all), ...Object.fromEntries(Object.entries(s.byGroup).map(([k, v]) => [k, pick(v)])) };
 }
 // The founders envs as one "all" scope (mean over the envs).
+
+// Share of episodes in which the learner died without a single bite (starved on the way to food), per founders env and over all of them.
+export function zeroFoodShares(g: GenomeResult, envs: BatteryEnv[]): Record<string, number> {
+  return { all: summarise(g, groupsOf(envs)).all.zeroFood, ...Object.fromEntries(envs.map((e) => [e.env.id, mean(g.envs[e.env.id]!.zeroFood)])) };
+}
 
 export type PairedScores = Record<Measure, Ci>;
 export function pairedTransfer(a: GenomeResult, b: GenomeResult, envs: BatteryEnv[]): Record<string, PairedScores> {
@@ -258,6 +269,9 @@ async function main(): Promise<void> {
   const fr = fEnvs.length ? await scoreEnvs(learners, fEnvs, a.seeds, a.threads, pool, library) : null;
   const frSec = (performance.now() - t1) / 1000 / all.length;
 
+  const vEnvs = validationEnvs();
+  const vr = a.val ? await scoreEnvs(learners, vEnvs, a.seeds, a.threads, pool, library, 0, VALIDATION_SEED_BASE) : null;
+
   const live: (LiveScores | null)[] = [], liveSec: number[] = [];
   for (const n of all) {
     if (!a.live) { live.push(null); liveSec.push(0); continue; }
@@ -272,12 +286,15 @@ async function main(): Promise<void> {
       format: "t11-bench", version: 1, name: n.name, source: n.source, seedBase: TRANSFER_BASE, seeds: a.seeds,
       transfer: transferScores(tr[i]!, envs),
       founders: fr ? foundersScores(fr[i]!, fEnvs) : null,
+      zeroFood: fr ? zeroFoodShares(fr[i]!, fEnvs) : null,
+      validation: vr ? foundersScores(vr[i]!, vEnvs) : null,
       live: live[i],
       seconds: { transfer: trSec, founders: fr ? frSec : null, live: a.live ? liveSec[i] : null },
     };
     if (base) {
       line.baseline = base.name;
       line.pairedTransfer = pairedTransfer(tr[i]!, tr[0]!, envs);
+      line.pairedValidation = vr ? pairedTransfer(vr[i]!, vr[0]!, vEnvs).all : null;
       line.pairedFounders = fr ? pairedTransfer(fr[i]!, fr[0]!, fEnvs).all : null;
       const lb = live[0], ll = live[i];
       line.pairedLive = lb && ll ? Object.fromEntries((["life", "foodPerMin", "poisonPerMin", "children"] as const).map((k) => [k, tInterval(ll.perWorld.map((p, w) => p[k] - lb.perWorld[w]![k]))])) : null;
@@ -286,6 +303,8 @@ async function main(): Promise<void> {
     console.log(`${n.name}: transfer ${f(trSec, 1)} s${fr ? `, founders ${f(frSec, 1)} s` : ""}${a.live ? `, live ${f(liveSec[i]!, 1)} s` : ""}`);
     for (const [scope, s] of Object.entries(line.transfer as Transfer)) console.log(scoreLine(n.name, scope, s));
     if (line.founders) console.log(scoreLine(n.name, "founders", line.founders as Scores));
+    if (line.zeroFood) console.log(`${n.name.padEnd(28)} zero-food starvation share ${Object.entries(line.zeroFood as Record<string, number>).map(([k, v]) => `${k} ${f(v, 3)}`).join("  ")}`);
+    if (line.validation) console.log(scoreLine(n.name, "validation", line.validation as Scores));
     const lv = live[i];
     if (lv) console.log(`${n.name.padEnd(28)} live     life ${f(lv.life, 1)} s  food/min ${f(lv.foodPerMin)}  poison/min ${f(lv.poisonPerMin)}  children ${f(lv.children)}  (${lv.worlds} worlds x ${lv.copies} copies, ${lv.seconds} s)`);
     if (base) {
@@ -293,6 +312,8 @@ async function main(): Promise<void> {
       for (const [scope, d] of Object.entries(line.pairedTransfer as Record<string, PairedScores>)) console.log(`  ${scope.padEnd(8)} survival ${sgn(d.survival, 3)}  food/min ${sgn(d.foodPerMin)}  poison/min ${sgn(d.poisonPerMin)}`);
       const pf = line.pairedFounders as PairedScores | null;
       if (pf) console.log(`  founders survival ${sgn(pf.survival, 3)}  food/min ${sgn(pf.foodPerMin)}  poison/min ${sgn(pf.poisonPerMin)}`);
+      const pv = line.pairedValidation as PairedScores | null;
+      if (pv) console.log(`  validation survival ${sgn(pv.survival, 3)}  food/min ${sgn(pv.foodPerMin)}  poison/min ${sgn(pv.poisonPerMin)}`);
       const pl = line.pairedLive as Record<string, Ci> | null;
       if (pl) console.log(`  live     life ${sgn(pl.life!, 1)}  food/min ${sgn(pl.foodPerMin!)}  poison/min ${sgn(pl.poisonPerMin!)}  children ${sgn(pl.children!)}`);
     }
