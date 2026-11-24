@@ -6,7 +6,7 @@ import { seasonFactor } from "../../src/typescript/src/sim/ecoConfig.ts";
 import { Ecosystem } from "../../src/typescript/src/sim/ecosystem.ts";
 import { parseFounders } from "../../src/typescript/src/live/founders.ts";
 import { terrainOf } from "../../src/typescript/src/sim/terrain.ts";
-import { ALL_REGIMES, BURN, EXPLORE, EXTRA_REGIMES, GATE, LIVE_RULES, PREDATION, START_ENERGY_SHARE, STILL_UPKEEP, REGIMES, configFor, draw, buildWorld, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
+import { ALL_REGIMES, BURN, EXPLORE, SEARCH, EXTRA_REGIMES, GATE, LIVE_RULES, PREDATION, START_ENERGY_SHARE, STILL_UPKEEP, REGIMES, configFor, draw, buildWorld, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
 import { HIT_FOOD, HIT_POISON } from "../../src/typescript/src/sim/types.ts";
 import { charger } from "../../src/typescript/src/sim/rl/env.ts";
 
@@ -175,7 +175,7 @@ describe("selfplayWorlds", () => {
   //   explore   0.41 / 0.19 / 0.62 (6 seeds)
   //   predation 0.35 / 0.20 / 0.59
   // hunt is left out: its dummies are free food for the real bodies (founders die about 10%), and it is trained for kills, not survival pressure.
-  it.each(EXTRA_REGIMES.filter((r) => r !== "hunt"))("%s passes the regime gate with the shipped founders", (regime) => {
+  it.each(EXTRA_REGIMES.filter((r) => r !== "hunt" && r !== "search"))("%s passes the regime gate with the shipped founders", (regime) => {
     const row = regimeGate(regime, founders(), seeds8);
     expect(row.still).toBeLessThan(GATE.probeMax);
     expect(row.straight).toBeLessThan(GATE.probeMax);
@@ -187,6 +187,40 @@ describe("selfplayWorlds", () => {
   // Ambush (approximated: one item at a time at random spots, little food at the start, cap 60% of the supply): blind scripted bodies, 8 seeds.
   // Lived share: still 0.40, slow drift (thrust 0.15) 0.36, full-thrust cruiser 0.14. Food per body: still 0.02, drift 0.57, cruiser 0.57.
   // So cruising burns out at 2.6x the drift's rate and finds no more food than drifting does (plains: drift 1.8, cruiser 2.1 items, life 0.47 / 0.19).
+  // Search gate, 8 seeds, shipped founders (probe, 16 seeds: still life 0.46 dead 1.00, full-thrust 0.11, founders life 0.43-0.52 dead 0.63-0.71, plains life 0.82).
+  // Hard on purpose: a body that never finds a patch dies, one that does eats 40 items, so the signal is the dead share, not the mean life.
+  it("search: still and full-thrust bodies all die, founders find a patch about a third of the time", () => {
+    const row = regimeGate("search", founders(), seeds8);
+    expect(row.straight).toBeLessThan(GATE.probeMax);
+    expect(row.mixedStraight).toBeLessThan(GATE.probeMax);
+    expect(row.foundersDead).toBeGreaterThanOrEqual(GATE.deadMin);
+    expect(row.foundersDead).toBeLessThanOrEqual(0.85);
+  }, 120_000);
+
+  // Search: bodies start together within SEARCH.startRadius of a random point, and no food lies within clearMult[0] x the learner's ray length of any start.
+  it.each([120, 180, 250])("search (rays %i): draws are deterministic, in spec, and every food item is out of ray range of every start", (ray) => {
+    const starts: number[] = [];
+    for (let seed = 1; seed <= 40; seed++) {
+      const w = draw("search", seed, ray);
+      expect(draw("search", seed, ray)).toEqual(w);
+      expect(w.crowd).toBeGreaterThanOrEqual(10); expect(w.crowd).toBeLessThanOrEqual(16);
+      expect(w.seconds).toBeGreaterThanOrEqual(150); expect(w.seconds).toBeLessThanOrEqual(180);
+      const [W, H] = w.size;
+      const food = w.items!.filter((i) => i.kind === HIT_FOOD), poison = w.items!.filter((i) => i.kind === HIT_POISON);
+      expect(food.length).toBe(w.food);
+      expect(poison.length).toBe(w.poison);
+      for (const i of w.items!) { expect(i.x).toBeGreaterThan(0); expect(i.x).toBeLessThan(W); expect(i.y).toBeGreaterThan(0); expect(i.y).toBeLessThan(H); }
+      const spots = placeGroups(w, [w.crowd])[0]!;
+      expect(spots.length).toBe(w.crowd);
+      for (const sp of spots) expect(Math.hypot(sp.x - w.start!.x, sp.y - w.start!.y)).toBeLessThanOrEqual(SEARCH.startRadius + 1e-9);
+      const gap = Math.min(...spots.flatMap((sp) => food.map((f) => Math.hypot(f.x - sp.x, f.y - sp.y))));
+      expect(gap).toBeGreaterThanOrEqual(SEARCH.clearMult[0] * ray - 1e-9);
+      expect(configFor(w).eco.foodRegrow).toBeGreaterThan(0); // 10% of the supply regrows at random spots
+      starts.push(w.start!.x / W);
+    }
+    expect(Math.max(...starts) - Math.min(...starts)).toBeGreaterThan(0.4); // the start is not pinned to the middle
+  });
+
   it("ambush: a slow drift outlives a full-thrust cruiser, which finds no more food", () => {
     const slow = chargerStats("ambush", 0.15), cruise = chargerStats("ambush", 1);
     expect(slow.life).toBeGreaterThan(2 * cruise.life);

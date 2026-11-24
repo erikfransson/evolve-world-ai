@@ -52,6 +52,7 @@ export const REGIME_TEXT: Record<Regime, { name: string; text: string }> = {
   explore: { name: "Explore (extra)", text: "A huge world with all the food in a few far-apart rich patches that never regrow." },
   predation: { name: "Predation (extra)", text: "A small arena where some bodies start weak and a kill pays 60 energy. Works best with a kill bonus." },
   hunt: { name: "Hunt (extra)", text: "Like Predation, but half the bodies are still, weak dummy prey and some are well-fed decoys. A kill pays 60 energy. Works best with a kill bonus." },
+  search: { name: "Search (extra)", text: "A big world where the bodies start together and nearly all the food lies in one to three patches out of sight. Slow, wide sweeps beat a straight run." },
 };
 export const DEFAULT_REGIMES: readonly Regime[] = REGIMES; // the eight ticked at first; the extra ones are opt-in
 export const PREDATION_KILL = 0.36; // suggested kill bonus with predation or hunt worlds

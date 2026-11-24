@@ -139,11 +139,24 @@ describe("selfPlay", () => {
     expect(JSON.parse(readFileSync(state, "utf8")).best).toBe(top);
   }, 240_000);
 
+  it("--log-std-min reaches Ppo: a floor above the start raises the log-std, and a state saved with it resumes", async () => {
+    const free = await runSelfPlay({ ...tiny, rounds: 1 });
+    const floored = await runSelfPlay({ ...tiny, rounds: 1, logStdMin: -0.2 });
+    const avg = (a: number[]): number => a.reduce((x, y) => x + y, 0) / a.length;
+    expect(avg(free.logs[0]!.logStd)).toBeLessThan(-0.4);
+    expect(avg(floored.logs[0]!.logStd)).toBeGreaterThan(-0.25);
+    const state = join(dir, "lsm-state.json");
+    const whole = await runSelfPlay({ ...tiny, logStdMin: -0.2 });
+    await runSelfPlay({ ...tiny, logStdMin: -0.2, state, chunk: 1e-9 });
+    const second = await runSelfPlay({ ...tiny, logStdMin: -0.2, state });
+    expect(core(second.logs[0]!)).toEqual(core(whole.logs[1]!));
+  }, 240_000);
+
   it("leaves the new options out of the resume settings at their defaults", async () => {
     const state = join(dir, "plain-state.json");
     await runSelfPlay({ ...tiny, rounds: 1, state });
     const settings = JSON.parse(readFileSync(state, "utf8")).settings as Record<string, unknown>;
-    for (const k of ["lrDecay", "lrEnd", "anchor", "evalEvery", "evalSeeds"]) expect(k in settings).toBe(false);
+    for (const k of ["lrDecay", "lrEnd", "anchor", "evalEvery", "evalSeeds", "logStdMin"]) expect(k in settings).toBe(false);
   }, 120_000);
 
   it("splits bodies with at least one for main and each opponent", () => {
