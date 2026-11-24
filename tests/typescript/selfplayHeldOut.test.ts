@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
 import { heldOutScore } from "../../src/typescript/src/selfPlay.ts";
 import { loadLibraryFile } from "../../src/typescript/src/cliArgs.ts";
 import { heldScore } from "../../src/typescript/src/sim/rl/heldScore.ts";

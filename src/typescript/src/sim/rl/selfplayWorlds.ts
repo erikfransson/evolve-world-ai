@@ -17,7 +17,7 @@ import type { CrowdGroup, CrowdWorld } from "./crowdRollout.ts";
 
 export const REGIMES = ["plains", "hub", "raid", "famine", "blight", "mire", "season", "brawl"] as const;
 // Behaviour-teaching regimes (T11-B). Not in REGIMES, so the default mix, regimeOf and every existing run keep their draws; ask for them with --regimes.
-export const EXTRA_REGIMES = ["ambush", "explore", "predation", "hunt"] as const;
+export const EXTRA_REGIMES = ["ambush", "explore", "predation", "hunt", "search"] as const;
 export const ALL_REGIMES = [...REGIMES, ...EXTRA_REGIMES] as const;
 export type Regime = (typeof ALL_REGIMES)[number];
 
@@ -35,7 +35,7 @@ export interface EcoPatch {
 }
 
 export interface Spot { x: number; y: number; heading: number }
-export type PlacementMode = "spread" | "edges" | "raid";
+export type PlacementMode = "spread" | "edges" | "raid" | "start";
 
 export interface WorldDraw {
   regime: Regime;
@@ -50,6 +50,7 @@ export interface WorldDraw {
   poison: number; // poison items at the start
   patch: EcoPatch; // apply to envConfig(BLANK_ENV, seed) (configFor does)
   items: ItemSpot[] | null; // explicit start items (hub), else the engine scatters them
+  start?: { x: number; y: number }; // search: where the bodies start together
   placement: { mode: PlacementMode; clusterSize: number; clusterRadius: number };
   weak?: number[]; // predation: body indices that start at lowEnergy
   lowEnergy?: number; // predation: start energy of the weak bodies
@@ -64,6 +65,9 @@ export const PREDATION = { lowShare: 0.3, lowEnergyShare: 0.3, killEnergy: 60 } 
 // Hunt knobs (training only): shares of the bodies that are still, zero-upkeep dummies (prey at low energy, decoys at full), their start energies and the kill payout.
 export const HUNT = { preyShare: 0.5, decoyShare: 0.2, preyEnergy: 20, decoyEnergy: 150, killEnergy: 60 } as const;
 // Explore knobs: rich patches (count, radius as a share of the short side). The patches never regrow.
+// Search knobs: the bodies start together within startRadius of a random point, and the nearest food is at least clearMult x the learner's ray length
+// (draw's `ray`, 120 by default) from every start, so the food is never in sight at the start. 1 to 3 patches at random spots, varied radius.
+export const SEARCH = { patches: [1, 3] as [number, number], radius: [0.1, 0.22] as [number, number], startRadius: 40, clearMult: [1.1, 1.7] as [number, number], baseRay: 120 } as const;
 export const EXPLORE = { patches: [3, 4] as [number, number], radius: [0.05, 0.08] as [number, number] } as const;
 
 // Energy a body burns per second while cruising (founder upkeep about 2.1 plus about half thrust at 4/s full-thrust cost). rho is the
@@ -85,6 +89,8 @@ interface Spec {
   raid?: [number, number]; // raiders cluster size
   capShare?: number; // food cap as a share of the whole food supply (default: the start food), so regrown items may pile up
   patches?: boolean; // explore: all food in a few far-apart rich patches
+  energyShare?: [number, number]; // start energy as a share of T x STILL_UPKEEP (default START_ENERGY_SHARE)
+  search?: boolean; // search: bodies start together at a random point, nearly all food in 1-3 patches beyond ray range
 }
 
 // Mean of ecoConfig seasonFactor over one full year with winterFood 0.4: (1 + 0.4) / 2 (a test integrates the engine curve).
@@ -110,17 +116,18 @@ const SPECS: Record<Regime, Spec> = {
     extra: (p) => { p.eco.killEnergy = PREDATION.killEnergy; } },
   hunt: { crowd: [12, 20], seconds: [120, 150], area: [30_000, 50_000], rho: [0.65, 0.85], startShare: 0.6, poisonPerFood: [0.1, 0.3], mode: "spread",
     extra: (p) => { p.eco.killEnergy = HUNT.killEnergy; } },
+  search: { crowd: [10, 16], seconds: [150, 180], area: [50_000, 80_000], rho: [1.2, 1.8], startShare: 0.9, poisonPerFood: [0.05, 0.15], mode: "start", energyShare: [0.4, 0.48], search: true },
 };
 
 export const SPEC_OF = (r: Regime): Readonly<Spec> => SPECS[r];
 export const START_ENERGY_SHARE: [number, number] = [0.34, 0.41]; // E0 = T x share x STILL_UPKEEP, so a still body dies at 0.33 to 0.42 T
 
-export function draw(regime: Regime, seed: number): WorldDraw {
+export function draw(regime: Regime, seed: number, ray: number = SEARCH.baseRay): WorldDraw { // ray: the learner's ray length, only search reads it
   const s = SPECS[regime];
   const rng = createRng(deriveSeed(seed, 0x5e1f ^ ALL_REGIMES.indexOf(regime)));
   const crowd = rng.int(s.crowd[1] - s.crowd[0] + 1) + s.crowd[0];
   const seconds = Math.round(rng.range(s.seconds[0], s.seconds[1]));
-  const energy = Math.round(seconds * rng.range(START_ENERGY_SHARE[0], START_ENERGY_SHARE[1]) * STILL_UPKEEP);
+  const energy = Math.round(seconds * rng.range((s.energyShare ?? START_ENERGY_SHARE)[0], (s.energyShare ?? START_ENERGY_SHARE)[1]) * STILL_UPKEEP);
   const area = crowd * rng.range(s.area[0], s.area[1]);
   const aspect = rng.range(0.6, 1);
   const long = Math.sqrt(area / aspect);
@@ -174,6 +181,38 @@ export function draw(regime: Regime, seed: number): WorldDraw {
     }
     for (let k = 0; k < poison; k++) items.push({ x: rng.range(20, w - 20), y: rng.range(20, h - 20), kind: HIT_POISON });
   }
+  let start: { x: number; y: number } | undefined;
+  if (s.search) {
+    const [w, h] = size;
+    const n = rng.int(SEARCH.patches[1] - SEARCH.patches[0] + 1) + SEARCH.patches[0];
+    const short = Math.min(w, h), m = 30;
+    let mult = rng.range(SEARCH.clearMult[0], SEARCH.clearMult[1]);
+    const centres: { x: number; y: number; r: number }[] = [];
+    for (let attempt = 0; attempt < 2 && centres.length === 0; attempt++) {
+      // attempt 1 (no patch fits around that start): the middle of the world and the smallest clearance
+      if (attempt) mult = SEARCH.clearMult[0];
+      start = attempt ? { x: w / 2, y: h / 2 } : { x: rng.range(m, w - m), y: rng.range(m, h - m) };
+      const clear = mult * ray + SEARCH.startRadius;
+      for (let t = 0; centres.length < n && t < 300; t++) {
+        const r = rng.range(SEARCH.radius[0], SEARCH.radius[1]) * short;
+        const c = { x: rng.range(m, w - m), y: rng.range(m, h - m), r };
+        if (Math.hypot(c.x - start.x, c.y - start.y) - r >= clear) centres.push(c); // the whole patch lies beyond the clearance (it may spill past the walls a little)
+      }
+    }
+    if (centres.length === 0) throw new Error(`search: no patch fits a ${w}x${h} world with rays of ${ray}`);
+    items = [];
+    for (let k = 0; k < food; k++) {
+      const c = centres[k % centres.length]!;
+      const a = rng.next() * 2 * Math.PI, d = c.r * Math.sqrt(rng.next());
+      items.push({ x: Math.min(w - 5, Math.max(5, c.x + d * Math.cos(a))), y: Math.min(h - 5, Math.max(5, c.y + d * Math.sin(a))), kind: HIT_FOOD });
+    }
+    const keep = mult * ray; // poison stays off the start's clearance disc so a lone poison is not the first thing in view
+    for (let k = 0, tries = 0; k < poison && tries < 2000; tries++) {
+      const x = rng.range(20, w - 20), y = rng.range(20, h - 20);
+      if (Math.hypot(x - start!.x, y - start!.y) < Math.min(keep, 0.5 * short)) continue;
+      items.push({ x, y, kind: HIT_POISON }); k++;
+    }
+  }
   let weak: number[] | undefined;
   if (regime === "predation") {
     weak = [];
@@ -187,7 +226,7 @@ export function draw(regime: Regime, seed: number): WorldDraw {
   }
   const clusterSize = s.raid ? rng.int(s.raid[1] - s.raid[0] + 1) + s.raid[0] : 0;
   return { regime, seed, size, crowd, seconds, energy, rho, food, regrow, poison, patch, items, placement: { mode: s.mode, clusterSize: Math.min(clusterSize, crowd - 1), clusterRadius: 60 },
-    ...(weak ? { weak, lowEnergy: Math.round(energy * PREDATION.lowEnergyShare) } : {}), ...(prey ? { prey, decoys } : {}) };
+    ...(weak ? { weak, lowEnergy: Math.round(energy * PREDATION.lowEnergyShare) } : {}), ...(prey ? { prey, decoys } : {}), ...(start ? { start } : {}) };
 }
 
 // Regime for an episode seed, equal weights.
@@ -215,6 +254,10 @@ export function placeGroups(w: WorldDraw, sizes: readonly number[]): Spot[][] {
     const [x, y] = side === 0 ? [along, a] : side === 1 ? [along, H - a] : side === 2 ? [a, along] : [W - a, along];
     return { x, y, heading: rng.next() * 2 * Math.PI };
   };
+  const mid = (): Spot => {
+    const a = rng.next() * 2 * Math.PI, d = SEARCH.startRadius * Math.sqrt(rng.next()), c = w.start ?? { x: W / 2, y: H / 2 };
+    return { x: Math.min(W - r, Math.max(r, c.x + d * Math.cos(a))), y: Math.min(H - r, Math.max(r, c.y + d * Math.sin(a))), heading: rng.next() * 2 * Math.PI };
+  };
   const cx = rng.range(0.2 * W, 0.8 * W), cy = rng.range(0.2 * H, 0.8 * H);
   const cluster = (): Spot => {
     const a = rng.next() * 2 * Math.PI, d = w.placement.clusterRadius * Math.sqrt(rng.next());
@@ -225,6 +268,7 @@ export function placeGroups(w: WorldDraw, sizes: readonly number[]): Spot[][] {
     const out: Spot[] = [];
     for (let k = 0; k < n; k++) {
       if (mode === "edges") out.push(edge(g));
+      else if (mode === "start") out.push(mid());
       else if (mode === "raid" && ((sizes.length > 1 && g === sizes.length - 1) || (sizes.length === 1 && k >= n - w.placement.clusterSize))) out.push(cluster());
       else out.push(uni());
     }

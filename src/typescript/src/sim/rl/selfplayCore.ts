@@ -46,6 +46,7 @@ export interface CoreOptions {
   entropy: number;
   lrDecay: number; // main updates over which the lr falls to lrEnd x lr, 0: constant
   lrEnd: number;
+  logStdMin?: number; // floor of the policy's log-std (unset: Ppo's default -1)
   anchor: number; // decay of the policy weights toward the start genome, 0: off
   evalEvery: number; // main updates between held-out checks (needs a score function), 0: none
   evalSeeds: number;
@@ -166,7 +167,7 @@ export class SelfPlayCore {
     this.league = createLeague(lcfg);
     setTrained(this.league, "main", start);
     for (const m of fixed) addFixed(this.league, m.id, m.role, m.learner);
-    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, ...(o.criticTime === false ? { criticTime: false } : {}), entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}) };
+    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, ...(o.criticTime === false ? { criticTime: false } : {}), entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}), ...(o.logStdMin !== undefined ? { logStdMin: o.logStdMin } : {}) };
     this.ppo = new Ppo([BLANK_ENV], start, sizes, ppoOptions, o.seed, null, null);
   }
 
@@ -213,7 +214,7 @@ export class SelfPlayCore {
       const seed = 1 + ((deriveSeed(o.seed, this.worldCounter++) >>> 0) % (HELD_BASE - 1));
       if (seed >= HELD_BASE) throw new Error("world seeds ran into the held-out range");
       const regime = o.regimes[Math.min(o.regimes.length - 1, Math.floor(rng.next() * o.regimes.length))]!;
-      const w = draw(regime, seed);
+      const w = draw(regime, seed, this.start.plan.rayLength);
       const crowd = o.crowd > 0 ? o.crowd : w.crowd;
       const d = { ...w, crowd, seconds: o.seconds > 0 ? o.seconds : w.seconds, ...((o.huntPrey || o.huntDecoy) && regime === "hunt" ? { huntRange: { prey: o.huntPrey ?? [HUNT.preyEnergy, HUNT.preyEnergy], decoy: o.huntDecoy ?? [HUNT.decoyEnergy, HUNT.decoyEnergy] } } : {}) };
       const lw = drawWorld(live, () => rng.next());

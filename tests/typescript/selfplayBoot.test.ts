@@ -91,7 +91,7 @@ describe("selfPlay end bootstrap, critic time, hunt ranges, kill scope", () => {
     expect(hunts.length).toBeGreaterThan(0);
     for (const j of hunts) {
       const n = j.world.groups[j.world.groups.length - 1]!.count;
-      const e = j.world.cast.slice(-n).map((m) => m.energy);
+      const e = j.world.cast.slice(-n).map((m) => m.energy ?? NaN);
       expect(e.every((x) => (x >= 10 && x <= 40) || (x >= 100 && x <= 300))).toBe(true);
       expect(e.some((x) => x !== HUNT.preyEnergy && x !== HUNT.decoyEnergy)).toBe(true);
     }
