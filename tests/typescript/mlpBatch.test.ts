@@ -5,12 +5,28 @@ import { MlpBatch, SparseRows } from "../../src/typescript/src/sim/rl/mlpBatch.t
 import { Mlp, Ppo } from "../../src/typescript/src/sim/rl/ppo.ts";
 import type { PpoOptions } from "../../src/typescript/src/sim/rl/ppo.ts";
 import { createRng } from "../../src/typescript/src/sim/rng.ts";
+import { setWasmDisabled } from "../../src/typescript/src/sim/wasm/loader.ts";
+import { rlGeneratedSource } from "../../src/typescript/scripts/buildRlWasm.ts";
+import { readFileSync } from "node:fs";
 
 const bits = (a: ArrayLike<number>): string => Buffer.from(Float64Array.from(a).buffer).toString("hex");
 
 describe("MlpBatch", () => {
-  // The one-sample loops and the batch must agree on every bit: outputs, and gradients summed in sample order.
+  afterEach(() => setWasmDisabled(false));
+
+  it("mlpKernel.generated.ts matches mlpBatch.wat (run `node scripts/buildRlWasm.ts` after editing it)", async () => {
+    const committed = readFileSync(new URL("../../src/typescript/src/sim/rl/mlpKernel.generated.ts", import.meta.url), "utf8");
+    expect(await rlGeneratedSource()).toBe(committed);
+  });
+
+  // The one-sample loops and the batch must agree on every bit: outputs, and gradients summed in sample order; on the WebAssembly kernel and on the JS loops.
   const check = (sizes: number[], used: number, m: number, extraColumn: boolean, seed: number): void => {
+    for (const wasm of [true, false]) {
+      setWasmDisabled(!wasm);
+      checkOne(sizes, used, m, extraColumn, seed, wasm);
+    }
+  };
+  const checkOne = (sizes: number[], used: number, m: number, extraColumn: boolean, seed: number, wasm: boolean): void => {
     const rng = createRng(seed);
     const params = Float32Array.from(randomGenome(sizes, rng));
     const stride = sizes[0]! + (extraColumn ? 1 : 0);
@@ -33,7 +49,9 @@ describe("MlpBatch", () => {
 
     const batch = new MlpBatch(sizes, used, m);
     const sp = new SparseRows(obs, n, stride);
+    expect(sp.kernel !== null).toBe(wasm);
     batch.forward(params, obs, stride, sp, order, start, m);
+    new MlpBatch(sizes, used, 4000).forward(params, obs, stride, sp, order, start, m); // grows the kernel memory, as the critic's first forward does in Ppo
     batch.outDelta.set(dOut);
     const gNew = new Float64Array(params.length);
     batch.backward(params, obs, stride, sp, gNew);
@@ -64,6 +82,16 @@ describe("Ppo batched update", () => {
 
   it("gives the same theta, critic and Adam state as the one-sample loops after four updates", () => {
     expect(run(true, {})).toBe(run(false, {}));
+  });
+
+  it("does so on the JS loops too (no WebAssembly)", () => {
+    const wasm = run(true, {});
+    setWasmDisabled(true);
+    try {
+      expect(run(true, {})).toBe(wasm);
+    } finally {
+      setWasmDisabled(false);
+    }
   });
 
   it("does so with an odd minibatch, return normalisation, diagnostics and a KL stop", () => {

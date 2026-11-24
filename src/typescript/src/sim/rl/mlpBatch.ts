@@ -1,4 +1,5 @@
 import { fastTanh } from "../brain.ts";
+import { MlpKernel } from "./mlpKernel.ts";
 
 // Batched forward and backward of an MLP in the brain's genome layout, for the PPO update (WP11).
 // Every sum adds in the same order as Mlp.forward and Mlp.backward (inputs in index order, gradient entries in sample order, delta sums in row order),
@@ -6,22 +7,58 @@ import { fastTanh } from "../brain.ts";
 // (row s of acts[l] is sample s) with four samples per tile, so every weight is read once per four samples.
 
 // The nonzero entries of each sample's input, found once per update. idx holds the column indices (ascending) of sample r in offs[r] ... offs[r + 1].
+// With the WebAssembly kernel (mlpKernel.ts) they live in its memory, next to the values (f32, exact copies of obs) that the kernel reads instead of obs.
 export class SparseRows {
-  readonly offs: Int32Array;
-  readonly idx: Uint16Array;
+  readonly kernel: MlpKernel | null;
+  readonly pOffs: number = 0;
+  readonly pIdx: number = 0;
+  readonly pVals: number = 0;
+  private readonly n: number;
+  private readonly count: number;
+  private offsV: Int32Array;
+  private idxV: Uint16Array;
 
   constructor(obs: Float32Array, n: number, stride: number) {
     if (stride > 0xffff) throw new Error("stride too large");
-    this.offs = new Int32Array(n + 1);
     let count = 0;
     for (let k = 0; k < n * stride; k++) if (obs[k] !== 0) count++;
-    this.idx = new Uint16Array(count);
+    this.n = n;
+    this.count = count;
+    const kernel = (this.kernel = MlpKernel.create());
+    let vals: Float32Array | null = null;
+    if (kernel) {
+      this.pOffs = kernel.alloc(4 * (n + 1));
+      this.pIdx = kernel.alloc(2 * count);
+      this.pVals = kernel.alloc(4 * count);
+      this.offsV = new Int32Array(kernel.buffer, this.pOffs, n + 1);
+      this.idxV = new Uint16Array(kernel.buffer, this.pIdx, count);
+      vals = new Float32Array(kernel.buffer, this.pVals, count);
+    } else {
+      this.offsV = new Int32Array(n + 1);
+      this.idxV = new Uint16Array(count);
+    }
+    const { offsV: offs, idxV: idx } = this;
     let at = 0;
     for (let r = 0; r < n; r++) {
       const base = r * stride;
-      for (let i = 0; i < stride; i++) if (obs[base + i] !== 0) this.idx[at++] = i;
-      this.offs[r + 1] = at;
+      for (let i = 0; i < stride; i++) {
+        const v = obs[base + i]!;
+        if (v === 0) continue;
+        if (vals) vals[at] = v;
+        idx[at++] = i;
+      }
+      offs[r + 1] = at;
     }
+  }
+
+  get offs(): Int32Array {
+    if (this.kernel && this.offsV.buffer !== this.kernel.buffer) this.offsV = new Int32Array(this.kernel.buffer, this.pOffs, this.n + 1);
+    return this.offsV;
+  }
+
+  get idx(): Uint16Array {
+    if (this.kernel && this.idxV.buffer !== this.kernel.buffer) this.idxV = new Uint16Array(this.kernel.buffer, this.pIdx, this.count);
+    return this.idxV;
   }
 }
 
@@ -31,28 +68,90 @@ export class MlpBatch {
   readonly deltas: Float64Array[]; // deltas[l] (l >= 1): d(loss)/d(acts[l]) (pre-tanh for hidden layers); the caller fills the last
   private readonly used: number;
   private readonly rowId: Int32Array; // sample id of each row of the current minibatch
-  private readonly from: Int32Array; // its nonzero inputs in SparseRows.idx
-  private readonly to: Int32Array;
+  private from: Int32Array; // its nonzero inputs in SparseRows.idx
+  private to: Int32Array;
   private m = 0;
-  private readonly wt: Float64Array; // layer 0 gradient transposed: [input][output]
+  private wt: Float64Array; // layer 0 gradient transposed: [input][output]
+  private readonly cap: number;
+  private readonly js: { acts: Float64Array[]; deltas: Float64Array[]; from: Int32Array; to: Int32Array; wt: Float64Array };
+  // With the SparseRows' WebAssembly kernel the buffers above are views of its memory (the byte offsets in p), as are w0 and b0 (layer 0 weights transposed, biases) and gb (layer 0 bias gradient).
+  private kernel: MlpKernel | null = null;
+  private p = { acts: [] as number[], deltas: [] as number[], from: 0, to: 0, wt: 0, w0: 0, b0: 0, gb: 0 };
+  private buf: ArrayBuffer | null = null; // the memory buffer the views are of
+  private w0 = new Float64Array(0);
+  private b0 = new Float64Array(0);
+  private gb = new Float64Array(0);
 
   constructor(sizes: readonly number[], used: number, cap: number) {
     this.sizes = sizes.slice();
     this.used = used;
+    this.cap = cap;
     this.acts = sizes.map((n, l) => new Float64Array(l === 0 ? 0 : cap * n));
     this.deltas = sizes.map((n, l) => new Float64Array(l === 0 ? 0 : cap * n));
     this.rowId = new Int32Array(cap);
     this.from = new Int32Array(cap);
     this.to = new Int32Array(cap);
     this.wt = new Float64Array(sizes[0]! * sizes[1]!);
+    this.js = { acts: this.acts.slice(), deltas: this.deltas.slice(), from: this.from, to: this.to, wt: this.wt };
   }
 
   get out(): Float64Array {
+    this.views();
     return this.acts[this.sizes.length - 1]!;
   }
 
   get outDelta(): Float64Array {
+    this.views();
     return this.deltas[this.sizes.length - 1]!;
+  }
+
+  // Moves the buffers into sp's kernel memory (or back to the JS ones) when sp has another kernel than the last forward's.
+  private bind(sp: SparseRows): void {
+    const k = sp.kernel;
+    if (k !== this.kernel) {
+      this.kernel = k;
+      this.buf = null;
+      const { sizes, cap } = this;
+      if (k) {
+        const nIn = sizes[0]!;
+        const nOut = sizes[1]!;
+        this.p = {
+          acts: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
+          deltas: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
+          from: k.alloc(4 * cap), to: k.alloc(4 * cap), wt: k.alloc(8 * nIn * nOut), w0: k.alloc(8 * nIn * nOut), b0: k.alloc(8 * nOut), gb: k.alloc(8 * nOut),
+        };
+      } else {
+        const { js } = this;
+        for (let l = 1; l < sizes.length; l++) {
+          this.acts[l] = js.acts[l]!;
+          this.deltas[l] = js.deltas[l]!;
+        }
+        this.from = js.from;
+        this.to = js.to;
+        this.wt = js.wt;
+      }
+    }
+    this.views();
+  }
+
+  // Makes the views again after the kernel memory grew (which detaches the old ones).
+  private views(): void {
+    const k = this.kernel;
+    if (!k || this.buf === k.buffer) return;
+    const b = (this.buf = k.buffer);
+    const { sizes, cap, p } = this;
+    const nIn = sizes[0]!;
+    const nOut = sizes[1]!;
+    for (let l = 1; l < sizes.length; l++) {
+      this.acts[l] = new Float64Array(b, p.acts[l]!, cap * sizes[l]!);
+      this.deltas[l] = new Float64Array(b, p.deltas[l]!, cap * sizes[l]!);
+    }
+    this.from = new Int32Array(b, p.from, cap);
+    this.to = new Int32Array(b, p.to, cap);
+    this.wt = new Float64Array(b, p.wt, nIn * nOut);
+    this.w0 = new Float64Array(b, p.w0, nIn * nOut);
+    this.b0 = new Float64Array(b, p.b0, nOut);
+    this.gb = new Float64Array(b, p.gb, nOut);
   }
 
   // Forward of the samples order[start ... start + m); obs holds sample r at r * stride, whose first sizes[0] values are the net's input.
@@ -60,13 +159,16 @@ export class MlpBatch {
     const { sizes } = this;
     const nIn0 = sizes[0]!;
     this.m = m;
+    this.bind(sp);
+    const { offs, idx } = sp;
+    const { from, to } = this;
     for (let s = 0; s < m; s++) {
       const r = order[start + s]!;
       this.rowId[s] = r;
-      this.from[s] = sp.offs[r]!;
-      let e = sp.offs[r + 1]!;
-      if (e > this.from[s]! && sp.idx[e - 1]! >= nIn0) e--; // the critic's extra time-left column is not the policy's input
-      this.to[s] = e;
+      from[s] = offs[r]!;
+      let e = offs[r + 1]!;
+      if (e > from[s]! && idx[e - 1]! >= nIn0) e--; // the critic's extra time-left column is not the policy's input
+      to[s] = e;
     }
     let at = this.first(params, obs, stride, sp);
     for (let l = 1; l + 1 < sizes.length; l++) at = this.dense(l, at, params);
@@ -82,6 +184,17 @@ export class MlpBatch {
     const bias = nIn * nOut;
     const hidden = sizes.length > 2;
     const count = hidden ? nOut : used;
+    const kern = this.kernel;
+    if (kern) {
+      const { w0, b0, p } = this;
+      for (let j = 0; j < count; j++) {
+        b0[j] = params[bias + j]!;
+        const r = j * nIn;
+        for (let i = 0; i < nIn; i++) w0[i * nOut + j] = params[r + i]!;
+      }
+      kern.x.first(nOut, count, hidden ? 1 : 0, p.w0, p.b0, sp.pIdx, sp.pVals, p.from, p.to, p.acts[1]!, this.m);
+      return bias + nOut;
+    }
     for (let s = 0; s < this.m; s++) {
       const base = this.rowId[s]! * stride;
       const k0 = this.from[s]!;
@@ -234,6 +347,7 @@ export class MlpBatch {
   backward(params: Float32Array | Float64Array, obs: Float32Array, stride: number, sp: SparseRows, grad: Float64Array): void {
     const { sizes } = this;
     const L = sizes.length - 1;
+    this.bind(sp);
     let end = grad.length;
     for (let l = L - 1; l >= 1; l--) {
       const bias = end - sizes[l + 1]!;
@@ -253,7 +367,13 @@ export class MlpBatch {
     const d = this.deltas[1]!;
     const idx = sp.idx;
     for (let j = 0; j < rows; j++) for (let i = 0; i < nIn; i++) wt[i * nOut + j] = grad[at + j * nIn + i]!;
-    for (let s = 0; s < this.m; s++) {
+    const kern = this.kernel;
+    if (kern) {
+      const { gb, p } = this;
+      for (let j = 0; j < rows; j++) gb[j] = grad[bias + j]!;
+      kern.x.backFirst(nOut, rows, p.wt, p.gb, p.deltas[1]!, sp.pIdx, sp.pVals, p.from, p.to, this.m);
+      for (let j = 0; j < rows; j++) grad[bias + j] = gb[j]!;
+    } else for (let s = 0; s < this.m; s++) {
       const base = this.rowId[s]! * stride;
       const k1 = this.to[s]!;
       const o = s * nOut;
