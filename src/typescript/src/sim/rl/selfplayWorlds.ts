@@ -55,6 +55,7 @@ export interface WorldDraw {
   lowEnergy?: number; // predation: start energy of the weak bodies
   prey?: number[]; // hunt: body indices that are still low-energy prey dummies (zero brain, no upkeep, never learners)
   decoys?: number[]; // hunt: body indices that are still full-energy decoy dummies
+  huntRange?: { prey: [number, number]; decoy: [number, number] }; // hunt: each dummy's start energy drawn uniformly from these ranges (from the world seed) instead of HUNT's fixed ones
 }
 
 // Predation knobs (training only, LIVE_RULES stays as is): the share of bodies that start weak, their start energy as a share of E0, and the
@@ -235,8 +236,12 @@ export function placeGroups(w: WorldDraw, sizes: readonly number[]): Spot[][] {
 export const startEnergy = (w: WorldDraw, k: number): number => (w.weak?.includes(k) ? w.lowEnergy! : w.energy);
 
 // The hunt dummies of a draw as body indices (below crowd, which a run may override) with their start energy, prey first, keeping at least 2 real bodies.
-export const dummiesOf = (w: WorldDraw): { k: number; energy: number }[] =>
-  [...(w.prey ?? []).map((k) => ({ k, energy: HUNT.preyEnergy })), ...(w.decoys ?? []).map((k) => ({ k, energy: HUNT.decoyEnergy }))].filter((d) => d.k < w.crowd).slice(0, Math.max(0, w.crowd - 2));
+export const dummiesOf = (w: WorldDraw): { k: number; energy: number }[] => {
+  const r = w.huntRange;
+  const rng = r ? createRng(deriveSeed(w.seed, 0x6b17)) : null; // one stream over prey then decoys, so a dummy's energy is fixed by the seed
+  const energy = (fixed: number, range: [number, number] | undefined): number => (rng ? rng.range(range![0], range![1]) : fixed);
+  return [...(w.prey ?? []).map((k) => ({ k, energy: energy(HUNT.preyEnergy, r?.prey) })), ...(w.decoys ?? []).map((k) => ({ k, energy: energy(HUNT.decoyEnergy, r?.decoy) }))].filter((d) => d.k < w.crowd).slice(0, Math.max(0, w.crowd - 2));
+};
 
 // A group to play: the league member (name), its learner (plan and genome; a learning group's genome is replaced by its policy's theta),
 // and the policy index it trains (null for a frozen member).
