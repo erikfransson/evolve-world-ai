@@ -10,6 +10,8 @@ The shared engine (src/sim outside sim/rl, wasm kernels, world step) belongs to 
 | -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------- | ------- |
 | playSec, evalSec in the self-play log  | wall timers around `pool.play` and the held-out check          | none (measure only)                      | merged on perf-rl |
 | t11 vs development rlBenchPpo          | 5 alternating pairs, small/big/lean, 3 iters                   | no difference beyond the ±10% spread     | study   |
+| Arena page: preview brain every 2nd frame, gallery tick 30 fps (250 ms while training), runbar without backdrop blur | the network redraw (shadowBlur, lighter strokes) was about 210 of 280 main-thread ms/s of the idle page | idle main-thread CPU 265-280 to 200-210 ms/s (-25%) at load 20; clean last pair 377 to 209 (-45%) | kept (display only) |
+| Arena page: tile repaints capped at 30 fps | tiles repaint per display frame during a run                | training main CPU 1.5 to 1.2 ms per frame but no drop per second (frame loop dominated by other work) | rejected, reverted |
 
 ## Baseline (perf-rl 46d0bf5a, 3 runs each, single thread on cpu 0 or 1, machine load 3 to 13)
 
