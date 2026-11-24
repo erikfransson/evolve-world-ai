@@ -104,11 +104,12 @@ export class WasmBrainBank {
 
   // Back to the state of a new bank, so a successive owner can reuse the instance: no slots, a fresh arena, zeroed scratch and arena memory.
   reset(): void {
+    const used = this.arena.high; // nothing above it was handed out, so it is still zero
     this.init();
     const f32 = this.kernel.f32;
     f32.fill(0, 0, IOTA_AT / 4);
     f32.fill(0, NZ_AT / 4, TAB_AT / 4);
-    f32.fill(0, ARENA_START / 4);
+    f32.fill(0, ARENA_START / 4, used / 4);
   }
 
   // The whole linear memory as floats; indices from inputAt and outputAt. Read it fresh after set(), as growth replaces it.

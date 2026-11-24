@@ -136,6 +136,7 @@ export class ResidentStore {
   private left = 0;
   readonly species: EngineConfig[] = []; // the configs the rows' species indices stand for, set by the Ecosystem
   readonly rebinders = new Set<() => void>(); // views of the memory held elsewhere (the Ecosystem's crowd): each is called to re-point after the memory grew
+  private readonly instances = new Map<Uint8Array, WebAssembly.Instance>(); // kernel instances over this memory, kept across reset(): they hold no state of their own
   moved = 0; // counts the times a region moved or the memory grew, so views of them can be kept until it changes
 
   constructor(bank: WasmBrainBank) {
@@ -184,6 +185,13 @@ export class ResidentStore {
     growRegion(this.bank, r, bytes);
     if (r.cap !== before) this.moved++;
     return r.ptr;
+  }
+
+  // The instance of a stateless kernel over this store's memory, made once per bytes; the memory is the instance's only state.
+  instanceOf(bytes: Uint8Array, make: () => WebAssembly.Instance): WebAssembly.Instance {
+    let instance = this.instances.get(bytes);
+    if (!instance) this.instances.set(bytes, (instance = make()));
+    return instance;
   }
 
   // Forgets every row, after the bank was reset; creatures of the previous owner must be gone.
