@@ -54,7 +54,7 @@ export const REGIME_TEXT: Record<Regime, { name: string; text: string }> = {
   hunt: { name: "Hunt (extra)", text: "Like Predation, but half the bodies are still, weak dummy prey and some are well-fed decoys. A kill pays 60 energy. Works best with a kill bonus." },
 };
 export const DEFAULT_REGIMES: readonly Regime[] = REGIMES; // the eight ticked at first; the extra ones are opt-in
-export const PREDATION_KILL = 0.36; // suggested kill bonus with predation worlds
+export const PREDATION_KILL = 0.36; // suggested kill bonus with predation or hunt worlds
 
 const sp = range<SelfPlayConfig>;
 const SECTIONS: readonly Section<SelfPlayConfig>[] = [
