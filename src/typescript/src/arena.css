@@ -37,7 +37,7 @@ details.more > summary { color: var(--text); font-weight: 500; font-size: 0.85re
 /* stage: run bar, graph (or the creature preview before a run), replay tiles */
 .arena-stage { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.8rem; scrollbar-width: thin; scrollbar-color: var(--border-hi) transparent; padding-right: 0.2rem; }
 .arena-stage > * { flex: none; }
-.runbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 1rem; padding: 0.6rem 0.75rem 0.6rem 0.9rem; background: color-mix(in srgb, var(--card) 94%, transparent); border: 1px solid var(--border); border-radius: 12px; backdrop-filter: blur(6px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
+.runbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 1rem; padding: 0.6rem 0.75rem 0.6rem 0.9rem; background: color-mix(in srgb, var(--card) 94%, transparent); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
 .phase { flex: none; display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.25rem 0.75rem 0.25rem 0.6rem; border-radius: 999px; border: 1px solid var(--border-hi); color: var(--muted); font-size: 0.78rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .phase::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: currentColor; }
 .phase.training { color: var(--accent); border-color: var(--accent-dim); background: rgba(61, 220, 151, 0.08); }

@@ -6,6 +6,8 @@ import { fitCanvas } from "./canvas.ts";
 import { envFacts, galleryGroups, pickedIn } from "./envSelect.ts";
 
 const CLIP_SPEED = 3; // clip seconds per real second
+const PLAY_FRAME_MS = 33; // about 30 fps while clips animate
+const STILL_FRAME_MS = 250; // a training run only needs a resize or a card scrolled into view picked up
 
 export interface GalleryHandlers {
   toggle: (id: string) => void;
@@ -42,6 +44,7 @@ export class EnvGallery {
   private clips = new Map<string, Recording>(); // by env id, kept across rebuilds
   private sections: Section[] = [];
   private visible = new Set<Element>();
+  private lastTick = 0;
   private observer: IntersectionObserver | null;
   private raf = 0;
   private playing = false;
@@ -205,9 +208,10 @@ export class EnvGallery {
   }
 
   private tick = (now: number): void => {
-    this.raf = 0;
-    for (const c of this.cards.values()) if (c.rec && this.visible.has(c.el)) this.paint(c, now, !this.playing);
     this.raf = requestAnimationFrame(this.tick);
+    if (now - this.lastTick < (this.playing ? PLAY_FRAME_MS - 2 : STILL_FRAME_MS)) return; // 2 ms of slack so a 60 Hz display lands on every second frame
+    this.lastTick = now;
+    for (const c of this.cards.values()) if (c.rec && this.visible.has(c.el)) this.paint(c, now, !this.playing);
   };
 
   private paint(c: Card, now: number, still = false): void {

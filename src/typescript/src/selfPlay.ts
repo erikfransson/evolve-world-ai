@@ -30,6 +30,8 @@
 // --eval-set validation checks on the generated Founders-like family of sim/rl/validationEnvs.ts (its own seeds, --eval-seeds per env) instead of the Founders envs (default).
 // World seeds are a function of --seed and the world counter (below HELD_BASE), so a run is deterministic and a resumed run equals an uninterrupted one.
 
+import { createCriticOffload } from "./worker/criticHelper.ts";
+import type { CriticOffload } from "./sim/rl/criticOffload.ts";
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -149,14 +151,16 @@ function fixedMembers(o: SelfPlayOptions): FixedMember[] {
 export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, given?: CrowdPool): Promise<SelfPlayResult> {
   const o: SelfPlayOptions = { ...DEFAULT_OPTIONS, ...opts };
   const pool = given ?? createLeaguePool(o.threads);
+  const off = o.threads >= 2 ? createCriticOffload() : null; // the update's critic half runs on its own thread while the league helpers idle
   try {
-    return await runRounds(o, pool);
+    return await runRounds(o, pool, off);
   } finally {
+    off?.close();
     if (!given) pool.close();
   }
 }
 
-async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayResult> {
+async function runRounds(o: SelfPlayOptions, pool: CrowdPool, off: CriticOffload | null): Promise<SelfPlayResult> {
   const start = startLearner(o.from, o.foundersFile, o.pool);
   const glen = (plan: Learner["plan"]): number => genomeLength(layerSizes(configFor(draw("plains", 1)), plan));
   const library = withFounders({}, parseFounders(JSON.parse(readFileSync(o.foundersFile, "utf8")))); // the check's founder rivals are the Live founders, as in t11Bench (an empty library plays random rivals)
@@ -165,6 +169,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
     onBest: (l: Learner) => { if (o.best) writeFileAtomic(resolve(o.best), JSON.stringify(serialiseLearner(l)) + "\n"); },
   };
   const core = new SelfPlayCore(o, start, fixedMembers(o), pool, hooks);
+  core.ppo.setCriticOffload(off);
   const members = core.league.members.map((m) => m.id);
   let cpu = 0;
   const settings: Record<string, unknown> = { ...o, state: undefined, ckpt: undefined, ckptDir: undefined, chunk: undefined, log: undefined, rounds: undefined, quiet: undefined, best: undefined, regimes: [...o.regimes], plan: start.plan, genomeLength: start.genome.length, league: core.league.config, members };

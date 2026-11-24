@@ -38,7 +38,7 @@ export class WasmCrowd {
 
   static create(store: ResidentStore, crowd: Crowd): WasmCrowd | null {
     try {
-      const instance = new WebAssembly.Instance(compiled(CROWD_BYTES), { brain: { mem: store.bank.memory }, math: { exp: Math.exp } });
+      const instance = store.instanceOf(CROWD_BYTES, () => new WebAssembly.Instance(compiled(CROWD_BYTES), { brain: { mem: store.bank.memory }, math: { exp: Math.exp } }));
       return new WasmCrowd(store, crowd, instance.exports as CrowdExports);
     } catch {
       return null;

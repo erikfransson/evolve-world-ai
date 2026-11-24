@@ -169,8 +169,10 @@ let previewOnScreen = true;
 const previewBrainView = new BrainView($<HTMLCanvasElement>("previewBrain"));
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 const PREVIEW_FRAME_MS = 33; // about 30 fps
+const BRAIN_EVERY = 2; // the network view is the costly part of a preview frame and its pulses are slow, so it redraws every 2nd frame
+let previewFrames = 0;
 
-function paintPreview(): void {
+function paintPreview(withBrain = true): void {
   const scene = previewScene;
   if (!scene) return;
   const paint = (id: string, draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void): void => {
@@ -184,6 +186,7 @@ function paintPreview(): void {
     draw(ctx, w, h);
   };
   paint("previewView", (ctx, w, h) => drawCreaturePreview(ctx, scene, w, h));
+  if (!withBrain) return;
   const box = $<HTMLCanvasElement>("previewBrain");
   previewBrainView.zoom = Math.min(2.2, Math.max(0.6, Math.min(box.clientWidth / 340, box.clientHeight / 220))); // the network follows the size of its box
   previewBrainView.draw(scene.creature.brain, true, scene.layout);
@@ -195,7 +198,7 @@ function previewTick(now: number): void {
   if (now - previewLast >= PREVIEW_FRAME_MS) {
     previewScene?.step(Math.min(0.1, (now - (previewLast || now - PREVIEW_FRAME_MS)) / 1000));
     previewLast = now;
-    paintPreview();
+    paintPreview(previewFrames++ % BRAIN_EVERY === 0);
   }
   previewRaf = requestAnimationFrame(previewTick);
 }

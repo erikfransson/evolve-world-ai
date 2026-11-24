@@ -8,7 +8,7 @@ import type { RoundLog, SelfPlayOptions } from "../../src/typescript/src/selfPla
 
 // Tiny worlds: 6 bodies for 6 s on the plains regime, two founders as the league's opponents.
 const tiny: Partial<SelfPlayOptions> = { rounds: 2, worlds: 2, regimes: ["plains"], crowd: 6, seconds: 6, founders: "oracle,rammer", snapshotEvery: 1, sampleCap: 0, quiet: true };
-const core = (l: RoundLog): Omit<RoundLog, "cpu" | "wall" | "learnSec"> => { const { cpu: _c, wall: _w, learnSec: _l, ...rest } = l; return rest; };
+const core = (l: RoundLog): Omit<RoundLog, "cpu" | "wall" | "learnSec" | "playSec" | "evalSec"> => { const { cpu: _c, wall: _w, learnSec: _l, playSec: _p, evalSec: _e, ...rest } = l; return rest; };
 const dir = mkdtempSync(join(tmpdir(), "selfplay-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
