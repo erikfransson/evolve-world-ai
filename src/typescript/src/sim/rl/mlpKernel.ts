@@ -1,7 +1,7 @@
 import { compiled, wasmAvailable } from "../wasm/loader.ts";
 import { MLP_WASM_BASE64 } from "./mlpKernel.generated.ts";
 
-// The WebAssembly twin of MlpBatch's layer 0 (mlpBatch.wat). One instance per SparseRows (one per PPO update): the sparse input and both nets'
+// The WebAssembly twin of MlpBatch's layers (mlpBatch.wat). One instance per SparseRows (one per PPO update): the sparse input and both nets'
 // batch buffers live in its memory, bump-allocated, and go with it. create gives null where WebAssembly SIMD is missing or disabled (setWasmDisabled),
 // and the JS loops run instead, with the same numbers.
 
@@ -9,6 +9,8 @@ export interface MlpExports extends WebAssembly.Exports {
   mem: WebAssembly.Memory;
   first(nOut: number, count: number, hidden: number, wT: number, bias: number, idx: number, vals: number, from: number, to: number, dst: number, m: number): void;
   backFirst(nOut: number, rows: number, wt: number, gb: number, d: number, idx: number, vals: number, from: number, to: number, m: number): void;
+  dense(nIn: number, nOut: number, count: number, hidden: number, wT: number, bias: number, x: number, dst: number, m: number): void;
+  backDense(nIn: number, nOut: number, rows: number, W: number, g: number, gb: number, d: number, x: number, back: number, m: number): void;
 }
 
 const PAGE = 65536;

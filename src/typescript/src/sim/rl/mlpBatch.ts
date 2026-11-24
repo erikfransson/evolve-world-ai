@@ -74,13 +74,15 @@ export class MlpBatch {
   private wt: Float64Array; // layer 0 gradient transposed: [input][output]
   private readonly cap: number;
   private readonly js: { acts: Float64Array[]; deltas: Float64Array[]; from: Int32Array; to: Int32Array; wt: Float64Array };
-  // With the SparseRows' WebAssembly kernel the buffers above are views of its memory (the byte offsets in p), as are w0 and b0 (layer 0 weights transposed, biases) and gb (layer 0 bias gradient).
+  // With the SparseRows' WebAssembly kernel the buffers above are views of its memory (the byte offsets in p), as are w0 and b0 (layer 0 weights transposed, biases),
+  // gb (layer 0 bias gradient) and per dense layer l: wT[l], bT[l] (weights transposed, outputs padded to even, and biases), W[l] (weights) and G[l] (weight and bias gradient).
   private kernel: MlpKernel | null = null;
-  private p = { acts: [] as number[], deltas: [] as number[], from: 0, to: 0, wt: 0, w0: 0, b0: 0, gb: 0 };
+  private p = { acts: [] as number[], deltas: [] as number[], from: 0, to: 0, wt: 0, w0: 0, b0: 0, gb: 0, wT: [] as number[], bT: [] as number[], W: [] as number[], G: [] as number[] };
   private buf: ArrayBuffer | null = null; // the memory buffer the views are of
   private w0 = new Float64Array(0);
   private b0 = new Float64Array(0);
   private gb = new Float64Array(0);
+  private v: { wT: Float64Array[]; bT: Float64Array[]; W: Float64Array[]; G: Float64Array[] } = { wT: [], bT: [], W: [], G: [] };
 
   constructor(sizes: readonly number[], used: number, cap: number) {
     this.sizes = sizes.slice();
@@ -115,10 +117,13 @@ export class MlpBatch {
       if (k) {
         const nIn = sizes[0]!;
         const nOut = sizes[1]!;
+        const dense = (bytes: (l: number) => number): number[] => sizes.map((_, l) => (l === 0 || l + 1 >= sizes.length ? 0 : k.alloc(bytes(l))));
         this.p = {
           acts: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
           deltas: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
           from: k.alloc(4 * cap), to: k.alloc(4 * cap), wt: k.alloc(8 * nIn * nOut), w0: k.alloc(8 * nIn * nOut), b0: k.alloc(8 * nOut), gb: k.alloc(8 * nOut),
+          wT: dense((l) => 8 * sizes[l]! * this.padded(l)), bT: dense((l) => 8 * this.padded(l)),
+          W: dense((l) => 8 * sizes[l]! * sizes[l + 1]!), G: dense((l) => 8 * (sizes[l]! + 1) * sizes[l + 1]!),
         };
       } else {
         const { js } = this;
@@ -152,6 +157,20 @@ export class MlpBatch {
     this.w0 = new Float64Array(b, p.w0, nIn * nOut);
     this.b0 = new Float64Array(b, p.b0, nOut);
     this.gb = new Float64Array(b, p.gb, nOut);
+    const v = (this.v = { wT: [] as Float64Array[], bT: [] as Float64Array[], W: [] as Float64Array[], G: [] as Float64Array[] });
+    for (let l = 1; l + 1 < sizes.length; l++) {
+      const cp = this.padded(l);
+      v.wT[l] = new Float64Array(b, p.wT[l]!, sizes[l]! * cp);
+      v.bT[l] = new Float64Array(b, p.bT[l]!, cp);
+      v.W[l] = new Float64Array(b, p.W[l]!, sizes[l]! * sizes[l + 1]!);
+      v.G[l] = new Float64Array(b, p.G[l]!, (sizes[l]! + 1) * sizes[l + 1]!);
+    }
+  }
+
+  // The outputs dense layer l computes, rounded up to even (the kernel's lane pairs).
+  private padded(l: number): number {
+    const count = l + 2 < this.sizes.length ? this.sizes[l + 1]! : this.used;
+    return (count + 1) & ~1;
   }
 
   // Forward of the samples order[start ... start + m); obs holds sample r at r * stride, whose first sizes[0] values are the net's input.
@@ -250,6 +269,19 @@ export class MlpBatch {
     const hidden = l + 2 < sizes.length;
     const count = hidden ? nOut : used;
     const m = this.m;
+    const kern = this.kernel;
+    if (kern) {
+      const wT = this.v.wT[l]!;
+      const bT = this.v.bT[l]!;
+      const cp = this.padded(l);
+      for (let j = 0; j < count; j++) {
+        bT[j] = params[bias + j]!;
+        const r = at + j * nIn;
+        for (let i = 0; i < nIn; i++) wT[i * cp + j] = params[r + i]!;
+      }
+      kern.x.dense(nIn, nOut, count, hidden ? 1 : 0, this.p.wT[l]!, this.p.bT[l]!, this.p.acts[l]!, this.p.acts[l + 1]!, m);
+      return bias + nOut;
+    }
     let s = 0;
     for (; s + 4 <= m; s += 4) {
       const x0 = s * nIn;
@@ -398,6 +430,17 @@ export class MlpBatch {
     const x = this.acts[l]!;
     const back = this.deltas[l]!;
     const m = this.m;
+    const kern = this.kernel;
+    if (kern) {
+      const W = this.v.W[l]!;
+      const G = this.v.G[l]!;
+      const n = nIn * nOut;
+      for (let k = 0; k < n; k++) W[k] = params[at + k]!;
+      for (let k = 0; k < n + nOut; k++) G[k] = grad[at + k]!; // weights then biases (bias === at + n)
+      kern.x.backDense(nIn, nOut, rows, this.p.W[l]!, this.p.G[l]!, this.p.G[l]! + 8 * n, this.p.deltas[l + 1]!, this.p.acts[l]!, this.p.deltas[l]!, m);
+      for (let k = 0; k < n + nOut; k++) grad[at + k] = G[k]!;
+      return;
+    }
     back.fill(0, 0, m * nIn);
     let s = 0;
     for (; s + 4 <= m; s += 4) {
