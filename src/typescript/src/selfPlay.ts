@@ -24,6 +24,8 @@
 // logs it as heldOut (a line with round 0 for the start) and with --best FILE writes the learner with the best held-out survival so far there. Its CPU counts in cpu.
 // World seeds are a function of --seed and the world counter (below HELD_BASE), so a run is deterministic and a resumed run equals an uninterrupted one.
 
+import { createCriticOffload } from "./worker/criticHelper.ts";
+import type { CriticOffload } from "./sim/rl/criticOffload.ts";
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -223,14 +225,16 @@ export function splitBodies(crowd: number, selfShare: number, opponents: readonl
 export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, given?: CrowdPool): Promise<SelfPlayResult> {
   const o: SelfPlayOptions = { ...DEFAULT_OPTIONS, ...opts };
   const pool = given ?? createLeaguePool(o.threads);
+  const off = o.threads >= 2 ? createCriticOffload() : null; // the update's critic half runs on its own thread while the league helpers idle
   try {
-    return await runRounds(o, pool);
+    return await runRounds(o, pool, off);
   } finally {
+    off?.close();
     if (!given) pool.close();
   }
 }
 
-async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayResult> {
+async function runRounds(o: SelfPlayOptions, pool: CrowdPool, off: CriticOffload | null): Promise<SelfPlayResult> {
   const start = startLearner(o.from, o.foundersFile, o.pool);
   const sizes = layerSizes(configFor(draw("plains", 1)), start.plan);
   const glen = (plan: Learner["plan"]): number => genomeLength(layerSizes(configFor(draw("plains", 1)), plan));
@@ -243,6 +247,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
   if (!(o.lrEnd > 0 && o.lrEnd <= 1)) throw new Error("--lr-end must be in (0, 1]");
   const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}) };
   const ppo = new Ppo([BLANK_ENV], start, sizes, ppoOptions, o.seed, null, null);
+  ppo.setCriticOffload(off);
   const rng = createRng(deriveSeed(o.seed, 0x5e1f));
   let worldCounter = 0;
   let round = 0;

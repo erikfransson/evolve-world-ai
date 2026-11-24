@@ -12,6 +12,7 @@ import type { EnvSpec, Learner, Library } from "./env.ts";
 import { HELD_BASE, scoreGenomes } from "./trainer.ts";
 import type { RlTrainer, Score, Scorer, StepResult } from "./trainer.ts";
 import { assertFinite } from "./resume.ts";
+import type { CriticOffload } from "./criticOffload.ts";
 import { MlpBatch, SparseRows } from "./mlpBatch.ts";
 
 // Backprop RL: PPO (Schulman et al. 2017) on the creature's own brain. The policy samples the pre-tanh turn and thrust of the brain's
@@ -641,6 +642,7 @@ export class Ppo {
   private readonly pool: readonly PoolEntry[] | null;
   private readonly library: Library;
   private envOffset = 0;
+  private offload: CriticOffload | null = null; // runs the critic half of the batched update on a helper thread (bit-identical)
 
   // Episode k of an update plays envs[(envOffset + k) % envs.length]; the offset moves on by the update's episodes, so every env trains even when there are more envs than episodes.
   constructor(envs: readonly EnvSpec[], learner: Learner, sizes: readonly number[], options: Partial<PpoOptions>, seed: number, pool: readonly PoolEntry[] | null, library: Library | null) {
@@ -667,6 +669,11 @@ export class Ppo {
     this.stdAdam = new Adam(ACTIONS, this.options.lr);
     this.criticAdam = new Adam(this.critic.length, this.options.criticLr);
     if (this.options.sampleCap !== undefined && !(Number.isInteger(this.options.sampleCap) && this.options.sampleCap >= 0)) throw new Error("sampleCap must be a non-negative integer");
+  }
+
+  // The critic's forward, backward and Adam step move to a helper thread for the batched update (criticOffload.ts); null puts them back on this thread.
+  setCriticOffload(off: CriticOffload | null): void {
+    this.offload = off;
   }
 
   // Scales the policy and log-std Adam steps to options.lr x scale (an lr schedule; the critic keeps criticLr). Not saved: the caller sets it before each update.
@@ -905,13 +912,13 @@ export class Ppo {
   }
 
   // The minibatch order[start ... end) through both nets as matrices; adds the gradients in sample order, as the loop over pairs does.
-  private batchedGradients(b: Batch, sp: SparseRows, order: number[], start: number, end: number, cp: Float32Array, gPol: Float64Array, gStd: Float64Array, gCrit: Float64Array, norm: boolean, mu: number, sdR: number): void {
+  private batchedGradients(b: Batch, sp: SparseRows, order: number[], start: number, end: number, cp: Float32Array, gPol: Float64Array, gStd: Float64Array, gCrit: Float64Array, norm: boolean, mu: number, sdR: number, critHere: boolean): void {
     const pol = this.batchPol!;
     const crit = this.batchCrit!;
     const m = end - start;
     for (let a = 0; a < ACTIONS; a++) this.sd[a] = Math.exp(this.logStd[a]!);
     pol.forward(this.theta, b.obs, b.stride, sp, order, start, m);
-    crit.forward(cp, b.obs, b.stride, sp, order, start, m);
+    if (critHere) crit.forward(cp, b.obs, b.stride, sp, order, start, m);
     const u = pol.out;
     const dOut = pol.outDelta;
     const dV = crit.outDelta;
@@ -919,10 +926,10 @@ export class Ppo {
     for (let s = 0; s < m; s++) {
       const i = order[start + s]!;
       this.lossAt(b, i, u, s * this.outSize, dOut, s * this.outSize, gStd);
-      dV[s] = v[s]! - (norm ? (b.ret[i]! - mu) / sdR : b.ret[i]!);
+      if (critHere) dV[s] = v[s]! - (norm ? (b.ret[i]! - mu) / sdR : b.ret[i]!);
     }
     pol.backward(this.theta, b.obs, b.stride, sp, gPol);
-    crit.backward(cp, b.obs, b.stride, sp, gCrit);
+    if (critHere) crit.backward(cp, b.obs, b.stride, sp, gCrit);
   }
 
   private update(b: Batch): void {
@@ -950,16 +957,24 @@ export class Ppo {
       this.batchCrit = new MlpBatch(this.criticNet.sizes, 1, cap);
       sparse = new SparseRows(b.obs, b.n, b.stride);
     }
+    const off = sparse ? this.offload : null;
+    if (off) off.begin({ sizes: [...this.criticNet.sizes], stride: b.stride, n: b.n, cap: Math.min(b.n, o.minibatch), useNorm: norm, mu, sdR, lr: this.criticAdam.lr, obs: b.obs, ret: b.ret, params: cp, adam: this.criticAdam.save() });
+    let pend = false; // the helper holds a stepped-to-be critic gradient
+    let stepped = false;
     for (let epoch = 0; epoch < o.epochs && !stop; epoch++) {
       shuffle(order, this.rng);
+      off?.setOrder(order);
       this.lastEpochs++;
       for (let start = 0; start < b.n; start += o.minibatch) {
         const end = Math.min(b.n, start + o.minibatch);
         this.klSum = 0;
         gPol.fill(0);
         gStd.fill(0);
-        gCrit.fill(0);
-        if (sparse) this.batchedGradients(b, sparse, order, start, end, cp, gPol, gStd, gCrit, norm, mu, sdR);
+        if (off) {
+          off.run(start, end, pend);
+          pend = false;
+        } else gCrit.fill(0);
+        if (sparse) this.batchedGradients(b, sparse, order, start, end, cp, gPol, gStd, gCrit, norm, mu, sdR, !off);
         // Samples go through the nets in pairs; the gradient still adds in sample order.
         else for (let s = start; s < end; s += 2) {
           const pair = s + 1 < end;
@@ -1002,7 +1017,14 @@ export class Ppo {
           this.dgrad.pol += rec.norm;
           if (rec.norm > MAX_GRAD_NORM) this.dgrad.clipped++;
         }
-        if (!okPol || !clipNorm(gStd, m) || !clipNorm(gCrit, m, rec)) continue;
+        const okStd = okPol && clipNorm(gStd, m);
+        let okCrit: boolean;
+        if (off) {
+          const c = off.collect();
+          okCrit = okStd && c.ok;
+          if (rec && okCrit) rec.norm = c.norm;
+        } else okCrit = okStd && clipNorm(gCrit, m, rec);
+        if (!okCrit) continue;
         if (rec) {
           this.dgrad.critN++;
           this.dgrad.crit += rec.norm;
@@ -1013,12 +1035,23 @@ export class Ppo {
           for (let i = 0; i < this.theta.length; i++) this.theta[i]! -= k * (this.theta[i]! - this.start[i]!);
         }
         this.stdAdam.step(this.logStd, gStd);
-        this.criticAdam.step(cp, gCrit);
-        if (this.criticN) {
+        if (off) pend = true;
+        else this.criticAdam.step(cp, gCrit);
+        stepped = true;
+        if (this.criticN && !off) {
           this.critic.set(this.criticN);
           this.rescaleOutput(this.critic, 0, 1, -mu / sdR, 1 / sdR); // normalised -> raw: out * sd + mu
         }
         for (let a = 0; a < ACTIONS; a++) this.logStd[a] = Math.min(LOG_STD_RANGE[1], Math.max(o.logStdMin ?? LOG_STD_RANGE[0], this.logStd[a]!));
+      }
+    }
+    if (off) {
+      const done = off.finish(pend);
+      cp.set(done.params);
+      this.criticAdam.load(done.adam);
+      if (this.criticN && stepped) {
+        this.critic.set(this.criticN);
+        this.rescaleOutput(this.critic, 0, 1, -mu / sdR, 1 / sdR);
       }
     }
     if (before) this.lastDiag = this.diagFinish(before);
@@ -1119,7 +1152,7 @@ export class BackpropTrainer implements RlTrainer {
 }
 
 // Averages the summed gradient over m samples and caps its norm; false when it is not finite.
-function clipNorm(g: Float64Array, m: number, rec: { norm: number } | null = null): boolean {
+export function clipNorm(g: Float64Array, m: number, rec: { norm: number } | null = null): boolean {
   let sq = 0;
   for (let i = 0; i < g.length; i++) sq += (g[i]! / m) ** 2;
   if (!Number.isFinite(sq)) return false;

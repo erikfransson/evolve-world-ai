@@ -9,6 +9,7 @@ The shared engine (src/sim outside sim/rl, wasm kernels, world step) belongs to 
 | Idea                                   | Mechanism                                                      | Measured factor                          | Verdict |
 | -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------- | ------- |
 | playSec, evalSec in the self-play log  | wall timers around `pool.play` and the held-out check          | none (measure only)                      | merged on perf-rl |
+| R1 critic update on a helper thread     | critic forward, backward, clip and Adam on a worker (criticOffload.ts) while main does the policy, Atomics handshake per minibatch | bit-identical (sp, spe sha equal at threads 2); main-thread learn CPU 0.53-0.55x; learn wall at --threads 2 not shown (min 14.64 vs 14.79 s, medians 20.9 vs 18.9 s at load 17-20, cpus 0,1 contended); total CPU about +7% | kept on branch, wall gain needs a quiet 2-core measurement |
 | t11 vs development rlBenchPpo          | 5 alternating pairs, small/big/lean, 3 iters                   | no difference beyond the ±10% spread     | study   |
 
 ## Baseline (perf-rl 46d0bf5a, 3 runs each, single thread on cpu 0 or 1, machine load 3 to 13)
