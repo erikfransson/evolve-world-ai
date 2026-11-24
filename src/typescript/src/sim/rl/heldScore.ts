@@ -1,6 +1,7 @@
 import type { Learner, Library } from "./env.ts";
 import { ENVS } from "./envs.ts";
-import { METRICS, summarise, transferEpisode, transferSeeds } from "./transfer.ts";
+import { METRICS, TRANSFER_BASE, summarise, transferEpisode } from "./transfer.ts";
+import { VALIDATION_SEED_BASE, validationEnvs } from "./validationEnvs.ts";
 import type { BatteryEnv, GenomeResult, Metric, PerSeed } from "./transfer.ts";
 import type { PoolEntry } from "../seedPool.ts";
 
@@ -24,10 +25,15 @@ const pick = (m: Record<Metric, number>): HeldScore => ({ survival: m.survival, 
 // The founders envs as one scope: the mean over the envs.
 export const foundersScores = (g: GenomeResult, envs: BatteryEnv[]): HeldScore => pick(summarise(g, Object.fromEntries(envs.map((e) => [e.env.id, e.group]))).all);
 
+export type EvalSet = "founders" | "validation"; // the Founders envs, or the generated family of validationEnvs.ts (on its own seed block)
+export const EVAL_SETS: readonly EvalSet[] = ["founders", "validation"];
+export const evalEnvs = (set: EvalSet): BatteryEnv[] => (set === "validation" ? validationEnvs() : foundersEnvs());
+export const evalSeedBase = (set: EvalSet): number => (set === "validation" ? VALIDATION_SEED_BASE : TRANSFER_BASE);
+
 // On this thread. The result equals scoreEnvs of t11Bench with the same seeds and offset, whatever its thread count.
-export function heldScore(learner: Learner, seeds: number, pool: readonly PoolEntry[] | null, library: Library, offset = EVAL_SEED_OFFSET): HeldScore {
-  const envs = foundersEnvs();
-  const used = transferSeeds(offset + seeds).slice(offset);
+export function heldScore(learner: Learner, seeds: number, pool: readonly PoolEntry[] | null, library: Library, offset = EVAL_SEED_OFFSET, set: EvalSet = "founders"): HeldScore {
+  const envs = evalEnvs(set);
+  const used = Array.from({ length: seeds }, (_, k) => evalSeedBase(set) + offset + k);
   const g: GenomeResult = {
     name: "0",
     source: "",

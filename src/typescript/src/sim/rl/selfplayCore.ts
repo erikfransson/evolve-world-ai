@@ -7,6 +7,7 @@ import type { BodyRollout, CrowdPolicy } from "./crowdRollout.ts";
 import type { CrowdJob, LeaguePool } from "../../worker/leaguePoolCore.ts";
 import { createLeague, cyclingIndex, drawWorld, forgettingIndex, loadLeague, memberById, recordUpdates, recordWorld, saveLeague, setTrained, addFixed } from "./league.ts";
 import type { BodyRow, League, LeagueConfig } from "./league.ts";
+import { averageLearners } from "./average.ts";
 import { LONG_HORIZON_GAMMA, Ppo } from "./ppo.ts";
 import type { PpoOptions } from "./ppo.ts";
 import { HELD_BASE } from "./trainer.ts";
@@ -51,6 +52,8 @@ export interface CoreOptions {
   evalEvery: number; // main updates between held-out checks (needs a score function), 0: none
   evalSeeds: number;
   snapshotEvery: number;
+  avgEvery: number; // main updates between the weight snapshots of the running average, 0: none
+  avgKeep: number; // snapshots the average takes (the last K)
   // Optional, so older callers and saved settings stay as they were (defaults keep the original behaviour):
   endBootstrap?: boolean; // false: a body alive at the time cap ends on 0, not on V(s_T) (default true)
   criticTime?: boolean; // false: the critic does not see the time left (default true)
@@ -63,7 +66,7 @@ export interface CoreOptions {
 export const CORE_DEFAULTS: CoreOptions = {
   worlds: 4, seed: 1, regimes: REGIMES, single: false, crowd: 0, seconds: 0,
   gamma: LONG_HORIZON_GAMMA, lambda: 0.995, sampleCap: 16384, returnNorm: false, everyTick: true, foodReward: 0, killReward: 0, energyShaping: 0, energyReward: 0, poisonCost: SURVIVAL_REWARD.poisonCost,
-  epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, hidden: 32, entropy: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, snapshotEvery: 250,
+  epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, hidden: 32, entropy: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, snapshotEvery: 250, avgEvery: 0, avgKeep: 0,
 };
 
 export interface RoundLog {
@@ -132,6 +135,7 @@ export interface CoreState {
   worldCounter: number;
   round: number;
   best?: number | null; // best held-out survival so far, saved only with evalEvery
+  avg?: number[][]; // the average's weight snapshots, saved only with avgEvery
 }
 
 // What the held-out check needs from its host: how to score a learner, and what to do with a new best.
@@ -151,6 +155,7 @@ export class SelfPlayCore {
   private readonly pool: CrowdPool;
   private readonly rng: ReturnType<typeof createRng>;
   private worldCounter = 0;
+  private avgRing: Float32Array[] = []; // weight snapshots taken every avgEvery main updates, the last avgKeep
 
   constructor(o: CoreOptions, start: Learner, fixed: readonly FixedMember[], pool: CrowdPool, hooks?: CheckHooks) {
     this.o = o;
@@ -158,6 +163,7 @@ export class SelfPlayCore {
     if (o.evalEvery > 0 && !hooks) throw new Error("evalEvery needs a score function");
     if (o.evalEvery > 0 && o.evalSeeds < 1) throw new Error("--eval-seeds must be at least 1");
     if (!(o.lrEnd > 0 && o.lrEnd <= 1)) throw new Error("--lr-end must be in (0, 1]");
+    if ((o.avgEvery > 0) !== (o.avgKeep > 0)) throw new Error("--avg-every and --avg-keep go together");
     this.start = start;
     this.pool = pool;
     this.rng = createRng(deriveSeed(o.seed, 0x5e1f));
@@ -177,7 +183,7 @@ export class SelfPlayCore {
   }
 
   save(): CoreState {
-    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round, ...(this.o.evalEvery > 0 ? { best: this.best } : {}) };
+    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round, ...(this.o.evalEvery > 0 ? { best: this.best } : {}), ...(this.o.avgEvery > 0 ? { avg: this.avgRing.map((t) => Array.from(t)) } : {}) };
   }
 
   load(saved: CoreState, glen: (plan: Learner["plan"]) => number): void {
@@ -187,6 +193,14 @@ export class SelfPlayCore {
     this.worldCounter = saved.worldCounter;
     this.round = saved.round;
     this.best = saved.best ?? null;
+    this.avgRing = (saved.avg ?? []).map((t) => Float32Array.from(t));
+  }
+
+  // The mean of the weight snapshots (the last avgKeep, one every avgEvery main updates), or null before the first.
+  averaged(): Learner | null {
+    if (this.avgRing.length === 0) return null;
+    const l = averageLearners(this.avgRing.map((genome) => ({ plan: this.start.plan, genome })));
+    return typeof l === "string" ? null : l;
   }
 
   // The held-out check of the learner as it is: its scores, and whether they are the best so far (then onBest gets the learner).
@@ -283,6 +297,10 @@ export class SelfPlayCore {
       decisions++;
     }
     const ev = recordUpdates(live, "main", 1, { plan: start.plan, genome: Float32Array.from(this.ppo.theta) });
+    if (o.avgEvery > 0 && live.mainUpdates % o.avgEvery === 0) {
+      this.avgRing.push(Float32Array.from(this.ppo.theta));
+      if (this.avgRing.length > o.avgKeep) this.avgRing.shift();
+    }
     const held = o.evalEvery > 0 && live.mainUpdates % o.evalEvery === 0 ? await this.check() : null;
     this.round++;
     const minutes = sum(lives) / 60;
