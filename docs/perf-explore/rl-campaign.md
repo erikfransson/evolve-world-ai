@@ -10,6 +10,7 @@ The shared engine (src/sim outside sim/rl, wasm kernels, world step) belongs to 
 | -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------- | ------- |
 | playSec, evalSec in the self-play log  | wall timers around `pool.play` and the held-out check          | none (measure only)                      | merged on perf-rl |
 | t11 vs development rlBenchPpo          | 5 alternating pairs, small/big/lean, 3 iters                   | no difference beyond the ±10% spread     | study   |
+| R2 WASM kernel for MlpBatch            | `mlpBatch.wat` (f64x2, two columns per lane, mul then add, same sum order): layer 0 forward (register tiles of 8/4/2 outputs) and gradient, dense forward and backward; one instance per SparseRows, JS loops as fallback | sp CPU 1.29x median (min 1.20x, pairs 1.19-1.33), ppo 1.36x (pairs 1.24-1.47), learn wall 24.8 to 13.5 s; MlpBatch alone 2.9-3.5x (micro, CPU) | kept on perf-rl-r2, fingerprints equal |
 
 ## Baseline (perf-rl 46d0bf5a, 3 runs each, single thread on cpu 0 or 1, machine load 3 to 13)
 
