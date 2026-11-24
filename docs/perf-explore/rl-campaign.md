@@ -10,6 +10,8 @@ The shared engine (src/sim outside sim/rl, wasm kernels, world step) belongs to 
 | -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------- | ------- |
 | playSec, evalSec in the self-play log  | wall timers around `pool.play` and the held-out check          | none (measure only)                      | merged on perf-rl |
 | R4a SparseRows values        | store each nonzero obs value (Float64) next to its index; layer-0 forward and backFirst skip the scattered obs read | micro (fwd+bwd, 1024 minibatches, interleaved in one process, load 17-22): min ratio 0.86-0.89, median 0.95-0.98 in 6 of 6 runs (one earlier run 1.05 min); ppo checksums equal | kept (about 2-4%) |
+| R4c backDense register `back` | per input, sum over rows in registers (i outer, j inner) | micro, 3 interleaved runs: median ratio 1.05-1.06 (slower, strided weight reads), bit-identical | rejected |
+| R4b fused layer-0 forward | policy and critic share one sparse traversal | not built: after R4a the traversal reads are contiguous and cached, weight loads dominate, gain below the measurable 3% | skipped |
 | t11 vs development rlBenchPpo          | 5 alternating pairs, small/big/lean, 3 iters                   | no difference beyond the ±10% spread     | study   |
 
 ## Baseline (perf-rl 46d0bf5a, 3 runs each, single thread on cpu 0 or 1, machine load 3 to 13)
