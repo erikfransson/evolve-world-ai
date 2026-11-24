@@ -147,6 +147,8 @@ export interface RoundLog {
   saturated: number[]; // share of hidden units with |activation| > SAT_ACT, per hidden layer
   thetaNorm: number; // L2 norm of the policy weights after the update
   learnSec: number; // wall seconds of the update
+  playSec: number; // wall seconds of the worlds' play (pool.play)
+  evalSec: number; // wall seconds of the held-out check this round (0 when none)
   heldOut?: Scores; // the held-out check after this update (--eval-every)
   best?: boolean; // that check is the best so far (written to --best)
   forgetting: number;
@@ -331,7 +333,9 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.foodReward || o.killReward || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost ? { reward: { ...SURVIVAL_REWARD, poisonCost: o.poisonCost, food: o.foodReward, kill: o.killReward, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
       meta.push({ regime, names: jobs[jobs.length - 1]!.world.groups.map((g) => g.name), seconds: d.seconds }); // the built world's groups, which end with the hunt dummies
     }
+    const tp = performance.now();
     const results = await pool.play(jobs);
+    const playSec = (performance.now() - tp) / 1000;
     const rollouts: BodyRollout[] = [];
     const lives: number[] = [], shares: number[] = [], learnLives: number[] = [], foods: number[] = [], poisons: number[] = [];
     let kills = 0;
@@ -373,7 +377,9 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       decisions++;
     }
     const ev = recordUpdates(live, "main", 1, { plan: start.plan, genome: Float32Array.from(ppo.theta) });
+    const te = performance.now();
     const held = o.evalEvery > 0 && live.mainUpdates % o.evalEvery === 0 ? await check() : null;
+    const evalSec = held ? (performance.now() - te) / 1000 : 0;
     round++;
     const cb = process.cpuUsage(c0);
     const before = cpu;
@@ -384,7 +390,7 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
       round, updates: live.mainUpdates, worlds: o.worlds, samples: rollouts.reduce((s, b) => s + b.logp.length, 0), bodies: rollouts.length,
       mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), foodPerMin: foods.reduce((a, b) => a + b, 0) / (lives.reduce((a, b) => a + b, 0) / 60), thrust: thrust / decisions, brake: brake / decisions, poison: mean(poisons), killsPerMin: kills / (lives.reduce((a, b) => a + b, 0) / 60), poisonPerMin: poisons.reduce((a, b) => a + b, 0) / (lives.reduce((a, b) => a + b, 0) / 60), regimes, opponents,
       train: step.train, kl: ppo.lastKl, lr: o.lr * lrScale, logStd: dg.logStd, explainedVar: dg.explainedVar, clipFrac: dg.clipFrac, gradNorm: dg.gradNorm, saturated: dg.saturated,
-      thetaNorm: Math.hypot(...dg.layerNorm), learnSec, ...(held ? held : {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu, wall,
+      thetaNorm: Math.hypot(...dg.layerNorm), learnSec, playSec, evalSec, ...(held ? held : {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu, wall,
     };
     logs.push(log);
     if (o.log) appendFileSync(o.log, JSON.stringify(log) + "\n");
