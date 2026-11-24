@@ -165,8 +165,17 @@ export class RlPool {
 
   // Other envs for the episodes that follow: the helpers keep running and get the new setup (and the league again).
   setEnvs(envs: EnvSpec[]): void {
+    this.resetup({ envs });
+  }
+
+  // Another brain plan for the episodes that follow (a pool that scores learners of different designs).
+  setPlan(plan: RlSetup["plan"]): void {
+    this.resetup({ plan });
+  }
+
+  private resetup(change: Partial<RlSetup>): void {
     if (this.broken) return;
-    this.setup = { ...this.setup, envs };
+    this.setup = { ...this.setup, ...change };
     for (const port of this.ports) {
       port.post({ type: "setup", ...this.setup });
       if (this.league) port.post({ type: "league", genomes: this.league });

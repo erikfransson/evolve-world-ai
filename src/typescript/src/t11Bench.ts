@@ -139,6 +139,28 @@ type Row = Record<Metric, number>;
 const runTasks = (j: Job): Row[] => j.tasks.map(([g, e, s]) => transferEpisode(j.envs[e]!, j.learners[g]!, j.seeds[s]!, j.pool, j.library));
 
 if (!isMainThread && (workerData as Job | null)?.t11) parentPort!.postMessage(runTasks(workerData as Job));
+else if (!isMainThread && (workerData as { t11Keep?: true } | null)?.t11Keep) parentPort!.on("message", (j: Job) => parentPort!.postMessage(runTasks(j))); // a kept worker takes one job per message
+
+// Workers kept between calls (a held-out check every few updates would else pay the spawn and module load each time); ref'd only while a job runs.
+const kept: Worker[] = [];
+function keptWorkers(n: number): Worker[] {
+  while (kept.length < n) {
+    const w = new Worker(new URL(import.meta.url), { workerData: { t11Keep: true } });
+    w.unref();
+    kept.push(w);
+  }
+  return kept.slice(0, n);
+}
+const runKept = (worker: Worker, job: Job): Promise<Row[]> =>
+  new Promise<Row[]>((ok, bad) => {
+    const off = (): void => { worker.off("message", done); worker.off("error", fail); worker.unref(); };
+    const done = (rows: Row[]): void => { off(); ok(rows); };
+    const fail = (e: unknown): void => { off(); kept.splice(kept.indexOf(worker), 1); void worker.terminate(); bad(e); }; // a failed worker is replaced on the next call
+    worker.on("message", done);
+    worker.on("error", fail);
+    worker.ref();
+    worker.postMessage(job);
+  });
 
 // Every (learner, env, seed) episode, spread over `threads` workers (inline for one thread). Results are independent of the thread count.
 // offset skips the first seeds, so a check during training (selfPlay --eval-every) does not reuse the bench's own seeds.
@@ -150,14 +172,11 @@ export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: 
   const rows = new Array<Row>(tasks.length);
   if (threads <= 1) runTasks({ ...base, tasks }).forEach((r, i) => (rows[i] = r));
   else {
+    const workers = keptWorkers(threads);
     const parts = await Promise.all(
-      Array.from({ length: threads }, (_, w) => {
+      workers.map((worker, w) => {
         const mine = tasks.map((_, i) => i).filter((i) => i % threads === w);
-        return new Promise<Row[]>((ok, bad) => {
-          const worker = new Worker(new URL(import.meta.url), { workerData: { ...base, tasks: mine.map((i) => tasks[i]!) } });
-          worker.on("message", ok);
-          worker.on("error", bad);
-        }).then((out) => ({ mine, out }));
+        return runKept(worker, { ...base, tasks: mine.map((i) => tasks[i]!) }).then((out) => ({ mine, out }));
       }),
     );
     for (const { mine, out } of parts) mine.forEach((i, k) => (rows[i] = out[k]!));
@@ -231,6 +250,7 @@ export async function liveWorldScore(learner: Learner, world: number, copies: nu
       const m = eco.get(t.id);
       if (m && m.founderId === t.id) { t.life = m.creature.state.ticksAlive * dt; t.children = m.children; t.food = m.eaten; t.poison = m.poisonBites; } else t.alive = false;
     }
+    if (eco.tick % poll === 0 && track.length && track.every((t) => !t.alive)) break; // every copy is dead and its scores froze at death
   }
   const life = track.map((t) => (t.alive ? seconds : t.life));
   const minutes = life.reduce((a, b) => a + b, 0) / 60;
