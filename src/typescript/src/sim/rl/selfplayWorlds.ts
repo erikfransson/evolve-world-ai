@@ -208,7 +208,7 @@ export function draw(regime: Regime, seed: number, ray: number = SEARCH.baseRay)
     const keep = mult * ray; // poison stays off the start's clearance disc so a lone poison is not the first thing in view
     for (let k = 0, tries = 0; k < poison && tries < 2000; tries++) {
       const x = rng.range(20, w - 20), y = rng.range(20, h - 20);
-      if (Math.hypot(x - start.x, y - start.y) < Math.min(keep, 0.5 * short)) continue;
+      if (Math.hypot(x - start!.x, y - start!.y) < Math.min(keep, 0.5 * short)) continue;
       items.push({ x, y, kind: HIT_POISON }); k++;
     }
   }
