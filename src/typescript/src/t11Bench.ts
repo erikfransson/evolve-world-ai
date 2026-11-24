@@ -12,11 +12,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import type { EnvSpec, Learner, Library } from "./sim/rl/env.ts";
-import { ENVS } from "./sim/rl/envs.ts";
 import { checkLearner } from "./sim/rl/library.ts";
 import { METRICS, TRANSFER_BASE, batteryEnvs, mean, pairedDifference, summarise, tInterval, transferEpisode, transferSeeds } from "./sim/rl/transfer.ts";
 import type { BatteryEnv, Ci, GenomeResult, Metric, PerSeed } from "./sim/rl/transfer.ts";
 import type { PoolEntry } from "./sim/seedPool.ts";
+import { FOUNDERS_TAG, foundersEnvs, foundersScores } from "./sim/rl/heldScore.ts";
+export { FOUNDERS_TAG, foundersEnvs, foundersScores };
 
 export const MEASURES = ["survival", "foodPerMin", "poisonPerMin"] as const satisfies readonly Metric[];
 export type Measure = (typeof MEASURES)[number];
@@ -32,7 +33,6 @@ export interface LiveScores {
   children: number;
   perWorld: { life: number; foodPerMin: number; poisonPerMin: number; children: number }[];
 }
-export const FOUNDERS_TAG = "founders";
 const DEFAULT_FOUNDERS = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
 
 export interface BenchArgs {
@@ -118,8 +118,6 @@ export function loadLearners(spec: string, foundersFile: string): Named[] {
   return [{ name: spec, source: path, learner: asLearner(spec, JSON.parse(readFileSync(path, "utf8"))) }];
 }
 
-export const foundersEnvs = (): BatteryEnv[] => ENVS.filter((e) => e.tags.includes(FOUNDERS_TAG)).map((env) => ({ env, group: "long" as const })); // group is unused for this scope
-
 // ---- scoring (transfer and founders) ----
 
 interface Job {
@@ -175,7 +173,6 @@ export function transferScores(g: GenomeResult, envs: BatteryEnv[]): Transfer {
   return { all: pick(s.all), ...Object.fromEntries(Object.entries(s.byGroup).map(([k, v]) => [k, pick(v)])) };
 }
 // The founders envs as one "all" scope (mean over the envs).
-export const foundersScores = (g: GenomeResult, envs: BatteryEnv[]): Scores => pick(summarise(g, groupsOf(envs)).all);
 
 export type PairedScores = Record<Measure, Ci>;
 export function pairedTransfer(a: GenomeResult, b: GenomeResult, envs: BatteryEnv[]): Record<string, PairedScores> {

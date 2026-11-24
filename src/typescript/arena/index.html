@@ -19,7 +19,11 @@
       <h1>RL Arena</h1>
       <span class="tagline">a creature workshop: design a brain, train it, watch it improve</span>
     </header>
-    <main class="layout">
+    <div class="mode-tabs" role="tablist" aria-label="Page section">
+      <button type="button" role="tab" data-mode="rlPage" aria-selected="true">RL training</button>
+      <button type="button" role="tab" data-mode="spPage" aria-selected="false">Self-play</button>
+    </div>
+    <main class="layout" id="rlPage">
       <aside class="panel">
         <div class="side-tabs" role="tablist" aria-label="Settings">
           <button type="button" role="tab" data-tab="settings" aria-selected="true">Creature</button>
@@ -183,6 +187,123 @@
               <canvas id="brainView" aria-label="The shown candidate's brain, live"></canvas>
             </section>
           </div>
+        </section>
+      </section>
+    </main>
+    <main class="layout" id="spPage" hidden>
+      <aside class="panel">
+        <form id="spSetup" autocomplete="off" onsubmit="return false">
+          <fieldset id="spCreature">
+            <section class="card">
+              <h2>Start from</h2>
+              <p class="preset-desc">A forager. It plays crowd worlds against copies of itself, its own past selves and the Live founders, and learns by PPO.</p>
+              <div class="seg" role="radiogroup" aria-label="Start from">
+                <label><input type="radio" name="spSource" value="founders" checked /><span>Founders</span></label>
+                <label><input type="radio" name="spSource" value="pool" /><span>Seed pool</span></label>
+                <label><input type="radio" name="spSource" value="import" /><span>Import</span></label>
+                <label><input type="radio" name="spSource" value="saved" /><span>Saved</span></label>
+              </div>
+              <div id="spSrcFounders" class="src"><div class="field"><div class="row"><span class="lbl"><label class="name" for="spFounder">Founder</label></span></div><select id="spFounder"></select></div><p id="spFounderBlurb" class="preset-desc"></p></div>
+              <div id="spSrcPool" class="src" hidden><div class="field"><div class="row"><span class="lbl"><label class="name" for="spPoolEntry">Seed pool founder</label></span></div><select id="spPoolEntry"></select></div></div>
+              <div id="spSrcImport" class="src" hidden>
+                <input id="spImportFile" type="file" accept=".json,application/json" aria-label="Creature file" />
+                <p id="spImportMsg" class="msg" role="status"></p>
+              </div>
+              <div id="spSrcSaved" class="src" hidden><select id="spSaved" aria-label="Saved creature"></select></div>
+              <p id="spPlanDesc" class="preset-desc"></p>
+              <p id="spStartNote" class="msg error" role="status"></p>
+            </section>
+            <section class="card">
+              <div class="gallery-head"><h2>World types</h2><span id="spRegimeCount" class="gallery-total"></span><div class="gallery-actions"><button id="spRegimesAll" class="secondary mini" type="button">All</button><button id="spRegimesNone" class="secondary mini" type="button">None</button></div></div>
+              <p class="preset-desc">Every round draws its worlds from the types ticked here. Each is a Live-rules world sized so that a body that does not eat dies.</p>
+              <div id="spRegimes" class="sp-regimes"></div>
+              <p id="spKillHint" class="preset-desc" hidden>Predation worlds teach little without a kill bonus. <button id="spKillSet" class="secondary mini" type="button">Set kill bonus 0.36</button></p>
+            </section>
+            <section class="card">
+              <h2>Preset</h2>
+              <div class="seg" role="radiogroup" aria-label="Preset">
+                <label><input type="radio" name="spPreset" value="recommended" checked /><span>Recommended</span></label>
+                <label><input type="radio" name="spPreset" value="gentle" /><span>Gentle</span></label>
+              </div>
+              <p id="spPresetDesc" class="preset-desc"></p>
+              <div class="toggle"><span class="lbl"><label class="name" for="spLeagueFounders">Founders in the league</label><span class="tip" tabindex="0" role="img" aria-label="Frozen Live founders as opponents, next to the creature's own past selves. Without them it only meets itself." data-tip="Frozen Live founders as opponents, next to the creature's own past selves. Without them it only meets itself.">ⓘ</span></span><input id="spLeagueFounders" type="checkbox" role="switch" checked /></div>
+            </section>
+            <div id="spForm" class="built"></div>
+          </fieldset>
+          <section class="card">
+              <div class="toggle"><span class="lbl"><label class="name" for="spGentle">Gentle on CPU</label><span class="tip" tabindex="0" role="img" aria-label="Leaves room for your other programs: fewer helper threads and the run backs off when your computer is busy. Turn off for maximum speed." data-tip="Leaves room for your other programs: fewer helper threads and the run backs off when your computer is busy. Turn off for maximum speed.">ⓘ</span></span><input id="spGentle" type="checkbox" role="switch" checked /></div>
+          </section>
+        </form>
+      </aside>
+
+      <section class="arena-stage">
+        <div class="runbar">
+          <span id="spPhase" class="phase ready" role="status">Ready</span>
+          <div class="iter">
+            <div class="iter-row"><span class="iter-label">Round</span><span class="iter-num"><span id="spRoundNow">0</span><span class="iter-of"> / <span id="spRoundTotal">-</span></span></span><span id="spSummary" class="env-summary" role="status"></span></div>
+            <div class="meter" aria-hidden="true"><span id="spFill"></span></div>
+          </div>
+          <details class="save-pop" id="spSavePop">
+            <summary class="secondary">Save</summary>
+            <div class="save-box">
+              <label class="name" for="spSaveName">Name</label>
+              <input id="spSaveName" type="text" maxlength="60" value="Self-play creature" />
+              <div class="seg" role="radiogroup" aria-label="Which creature to save">
+                <label><input type="radio" name="spWhich" value="best" checked /><span>Best check</span></label>
+                <label><input type="radio" name="spWhich" value="latest" /><span>Latest</span></label>
+              </div>
+              <div class="save-buttons">
+                <button id="spSaveFile" class="secondary" type="button" disabled>Save creature</button>
+                <button id="spSaveBrowser" class="secondary" type="button" disabled>Save to browser</button>
+              </div>
+              <p id="spSaveMsg" class="preset-desc">Best check is the creature with the highest survival on the held-out check. Files import again here and in the Live World.</p>
+            </div>
+          </details>
+          <div class="buttons">
+            <button id="spStart" class="primary" type="button">Start</button>
+            <button id="spPause" class="secondary" type="button" disabled>Pause</button>
+            <button id="spStop" class="secondary" type="button" disabled>Stop</button>
+            <button id="spReset" class="secondary" type="button" disabled>Reset</button>
+          </div>
+        </div>
+        <p id="spNote" class="msg error" role="status"></p>
+        <section id="spResults" class="card graph-card" hidden>
+          <header class="graph-head">
+            <div class="headline">
+              <span class="headline-label">Survival against the Live founders<span class="tip" tabindex="0" role="img" aria-label="Share of the episode the creature lives on fixed worlds it never trains on: the four founder environments, alone against the founders, checked every few rounds. The change is against the starting creature." data-tip="Share of the episode the creature lives on fixed worlds it never trains on: the four founder environments, alone against the founders, checked every few rounds. The change is against the starting creature.">ⓘ</span></span>
+              <span id="spHeld" class="headline-value empty">—</span>
+              <span class="headline-sub">started at <b id="spStartHeld">—</b> · best <b id="spBestHeld">—</b><span id="spBestAt"></span></span>
+            </div>
+            <dl class="kpis">
+              <div class="kpi train"><dt>Main life<span class="tip" tabindex="0" role="img" aria-label="Share of each training episode the creature's bodies live, averaged over the latest round's worlds. This is what training rewards, and it can rise while the held-out score does not." data-tip="Share of each training episode the creature's bodies live, averaged over the latest round's worlds. This is what training rewards, and it can rise while the held-out score does not.">ⓘ</span></dt><dd id="spShare" class="empty">—</dd></div>
+              <div class="kpi"><dt>Updates<span class="tip" tabindex="0" role="img" aria-label="Gradient updates of the creature so far, one per round." data-tip="Gradient updates of the creature so far, one per round.">ⓘ</span></dt><dd id="spUpdates" class="empty">—</dd></div>
+              <div class="kpi"><dt>Elapsed<span class="tip" tabindex="0" role="img" aria-label="Time spent playing and learning rounds." data-tip="Time spent playing and learning rounds.">ⓘ</span></dt><dd id="spTime" class="empty">—</dd></div>
+            </dl>
+          </header>
+          <span class="fit-foot graph-keys"><span class="key held">held-out check</span><span class="key train">training rounds</span><span class="key faint">bold: trend, faint: raw values, dashed: the start</span></span>
+          <div class="sp-charts">
+            <figure class="sp-chart"><figcaption>Life share<span class="tip" tabindex="0" role="img" aria-label="Share of the episode lived. Training: the main creature in the self-play worlds. Held-out: alone in the founder environments." data-tip="Share of the episode lived. Training: the main creature in the self-play worlds. Held-out: alone in the founder environments.">ⓘ</span></figcaption><canvas id="spChartShare" aria-label="Life share over rounds, training and held-out"></canvas></figure>
+            <figure class="sp-chart"><figcaption>Food per minute</figcaption><canvas id="spChartFood" aria-label="Food bites per minute alive over rounds, training and held-out"></canvas></figure>
+            <figure class="sp-chart"><figcaption>Poison per minute</figcaption><canvas id="spChartPoison" aria-label="Poison bites per minute alive over rounds, training and held-out"></canvas></figure>
+            <figure class="sp-chart"><figcaption>Kills per minute<span class="tip" tabindex="0" role="img" aria-label="Kills of the main creature's bodies per minute lived, in training only. A rise means it learned to farm kills." data-tip="Kills of the main creature's bodies per minute lived, in training only. A rise means it learned to farm kills.">ⓘ</span></figcaption><canvas id="spChartKills" aria-label="Kills per minute over rounds, training"></canvas></figure>
+          </div>
+        </section>
+        <section id="spLeagueCard" class="card sp-league" hidden>
+          <h2>League</h2>
+          <p id="spLeagueInfo" class="preset-desc"></p>
+          <div class="sp-league-body">
+            <table class="env-table" id="spStandings"><thead><tr><th>Member</th><th>Kind</th><th>Wins</th></tr></thead><tbody></tbody></table>
+            <div>
+              <h3 class="sp-sub">Opponents, last rounds</h3>
+              <div id="spOpponents" class="sp-bars"></div>
+              <h3 class="sp-sub">World types played</h3>
+              <div id="spWorldMix" class="sp-bars"></div>
+            </div>
+          </div>
+        </section>
+        <section id="spIdle" class="card">
+          <h2>Self-play</h2>
+          <p class="preset-desc">Pick a creature and the world types, then press Start. The creature plays crowd worlds where every body is a copy of it or an opponent from the league, and learns from the main bodies' lives. Training reward and the held-out check against the Live founders can disagree, so both are shown. Pause keeps the run, Stop ends it and keeps the best creature for Save.</p>
         </section>
       </section>
     </main>
