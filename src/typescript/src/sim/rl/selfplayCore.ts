@@ -11,7 +11,7 @@ import { LONG_HORIZON_GAMMA, Ppo } from "./ppo.ts";
 import type { PpoOptions } from "./ppo.ts";
 import { HELD_BASE } from "./trainer.ts";
 import type { HeldScore } from "./heldScore.ts";
-import { DUMMY, REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, dummiesOf, placeGroups } from "./selfplayWorlds.ts";
+import { DUMMY, HUNT, REGIMES, STILL_UPKEEP, buildWorld, configFor, draw, dummiesOf, placeGroups } from "./selfplayWorlds.ts";
 import type { GroupSpec, Regime } from "./selfplayWorlds.ts";
 
 // The T11 self-play loop without files or threads (selfPlay.ts is its command line, worker/selfPlayRun.ts its Arena tab): one round draws
@@ -50,6 +50,13 @@ export interface CoreOptions {
   evalEvery: number; // main updates between held-out checks (needs a score function), 0: none
   evalSeeds: number;
   snapshotEvery: number;
+  // Optional, so older callers and saved settings stay as they were (defaults keep the original behaviour):
+  endBootstrap?: boolean; // false: a body alive at the time cap ends on 0, not on V(s_T) (default true)
+  criticTime?: boolean; // false: the critic does not see the time left (default true)
+  endEnergy?: number; // reward at the cap per body, x min(1, energy / 300) (default SURVIVAL_REWARD.endEnergy)
+  huntPrey?: [number, number]; // hunt dummies' start energy ranges (default the fixed HUNT values)
+  huntDecoy?: [number, number];
+  killScope?: "all" | "hunt"; // hunt: the kill reward is paid only in hunt worlds (default all)
 }
 
 export const CORE_DEFAULTS: CoreOptions = {
@@ -71,6 +78,8 @@ export interface RoundLog {
   foodPerMin: number; // main bodies' food bites over their summed minutes lived
   thrust: number; // mean sampled thrust (tanh) of the learning bodies' decisions
   brake: number; // share of those decisions with thrust below -0.5
+  turnSat?: number; // share of those decisions with the sampled pre-tanh turn |z| > 2
+  thrustSat?: number; // the same for thrust
   killsPerMin: number; // main bodies' kills over their summed minutes lived (watch for kill farming)
   poisonPerMin: number;
   poison: number; // mean poison bites per main body
@@ -88,6 +97,8 @@ export interface RoundLog {
   learnSec: number; // wall seconds of the update
   heldOut?: HeldScore; // the held-out check after this update (evalEvery)
   best?: boolean; // that check is the best so far
+  bootMean?: number; // mean critic V at the time cap over the bodies alive then (used as the bootstrap only with endBootstrap)
+  evMid?: number; // critic explained variance on this update's samples with more than 10% of the episode left
   forgetting: number;
   cycling: number;
   snapshot: string | null;
@@ -155,7 +166,7 @@ export class SelfPlayCore {
     this.league = createLeague(lcfg);
     setTrained(this.league, "main", start);
     for (const m of fixed) addFixed(this.league, m.id, m.role, m.learner);
-    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}) };
+    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, ...(o.criticTime === false ? { criticTime: false } : {}), entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}) };
     this.ppo = new Ppo([BLANK_ENV], start, sizes, ppoOptions, o.seed, null, null);
   }
 
@@ -204,7 +215,7 @@ export class SelfPlayCore {
       const regime = o.regimes[Math.min(o.regimes.length - 1, Math.floor(rng.next() * o.regimes.length))]!;
       const w = draw(regime, seed);
       const crowd = o.crowd > 0 ? o.crowd : w.crowd;
-      const d = { ...w, crowd, seconds: o.seconds > 0 ? o.seconds : w.seconds };
+      const d = { ...w, crowd, seconds: o.seconds > 0 ? o.seconds : w.seconds, ...((o.huntPrey || o.huntDecoy) && regime === "hunt" ? { huntRange: { prey: o.huntPrey ?? [HUNT.preyEnergy, HUNT.preyEnergy], decoy: o.huntDecoy ?? [HUNT.decoyEnergy, HUNT.decoyEnergy] } } : {}) };
       const lw = drawWorld(live, () => rng.next());
       if (lw.kind !== "main") throw new Error("exploiter worlds are not trained yet");
       const { main, counts } = splitBodies(crowd - dummiesOf(d).length, lw.selfShare, lw.opponents); // hunt dummies are not league bodies
@@ -214,7 +225,9 @@ export class SelfPlayCore {
         : [{ name: "main", count: main, policy: 0, learner: mainLearner }];
       counts.forEach((n, i) => groups.push({ name: lw.opponents[i]!, count: n, policy: null, learner: memberById(live, lw.opponents[i]!)!.learner! }));
       placeGroups(d, groups.map((g) => g.count)); // fails early on a bad split
-      jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.foodReward || o.killReward || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost ? { reward: { ...SURVIVAL_REWARD, poisonCost: o.poisonCost, food: o.foodReward, kill: o.killReward, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
+      const kill = o.killScope === "hunt" && regime !== "hunt" ? 0 : o.killReward;
+      const endEnergy = o.endEnergy ?? SURVIVAL_REWARD.endEnergy;
+      jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.endBootstrap === false ? { bootstrap: false } : {}), ...(o.foodReward || kill || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost || endEnergy !== SURVIVAL_REWARD.endEnergy ? { reward: { ...SURVIVAL_REWARD, endEnergy, poisonCost: o.poisonCost, food: o.foodReward, kill, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
       meta.push({ regime, names: jobs[jobs.length - 1]!.world.groups.map((g) => g.name), seconds: d.seconds }); // the built world's groups, which end with the hunt dummies
     }
     const results = await this.pool.play(jobs);
@@ -247,13 +260,23 @@ export class SelfPlayCore {
     });
     const lrScale = o.lrDecay > 0 ? o.lrEnd + (1 - o.lrEnd) * Math.max(0, 1 - live.mainUpdates / o.lrDecay) : 1;
     if (o.lrDecay > 0) this.ppo.setLrScale(lrScale);
+    const ends = rollouts.filter((b) => b.vEnd !== 0).map((b) => b.vEnd);
+    let ys = 0, yy = 0, ee = 0, nm = 0; // the critic's error on a sample is its raw advantage (ret = adv + V)
+    for (const b of rollouts) {
+      const stride = b.obs.length / b.logp.length;
+      for (let k = 0; k < b.logp.length; k++) if (b.obs[k * stride + stride - 1]! > 0.1) { ys += b.ret[k]!; yy += b.ret[k]! ** 2; ee += b.adv[k]! ** 2; nm++; }
+    }
+    const varMid = yy / nm - (ys / nm) ** 2;
+    const evMid = nm > 0 && varMid > 1e-12 ? 1 - ee / nm / varMid : 0;
     const tl = performance.now();
     const step = this.ppo.learn(rollouts);
     const learnSec = (performance.now() - tl) / 1000;
     const dg = this.ppo.lastDiag!;
-    let thrust = 0, brake = 0, decisions = 0;
+    let thrust = 0, brake = 0, decisions = 0, turnSat = 0, thrustSat = 0;
     for (const b of rollouts) for (let k = 1; k < b.z.length; k += 2) {
       const t = Math.tanh(b.z[k]!);
+      if (Math.abs(b.z[k - 1]!) > 2) turnSat++;
+      if (Math.abs(b.z[k]!) > 2) thrustSat++;
       thrust += t;
       if (t < -0.5) brake++;
       decisions++;
@@ -264,9 +287,9 @@ export class SelfPlayCore {
     const minutes = sum(lives) / 60;
     return {
       round: this.round, updates: live.mainUpdates, worlds: o.worlds, samples: rollouts.reduce((s, b) => s + b.logp.length, 0), bodies: rollouts.length,
-      mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), poison: mean(poisons), foodPerMin: sum(foods) / minutes, thrust: thrust / decisions, brake: brake / decisions, killsPerMin: kills / minutes, poisonPerMin: sum(poisons) / minutes, regimes, opponents,
+      mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), poison: mean(poisons), foodPerMin: sum(foods) / minutes, thrust: thrust / decisions, brake: brake / decisions, turnSat: turnSat / decisions, thrustSat: thrustSat / decisions, killsPerMin: kills / minutes, poisonPerMin: sum(poisons) / minutes, regimes, opponents,
       train: step.train, kl: this.ppo.lastKl, lr: o.lr * lrScale, logStd: dg.logStd, explainedVar: dg.explainedVar, clipFrac: dg.clipFrac, gradNorm: dg.gradNorm, saturated: dg.saturated,
-      thetaNorm: Math.hypot(...dg.layerNorm), learnSec, ...(held ?? {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
+      bootMean: ends.length ? mean(ends) : 0, evMid, thetaNorm: Math.hypot(...dg.layerNorm), learnSec, ...(held ?? {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
     };
   }
 }

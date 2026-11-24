@@ -4,7 +4,7 @@
 // Usage: node src/selfPlay.ts [--from founder:grazer | file:PATH | pool:N | design:ID] [--rounds 200] [--worlds 4] [--seed 1] [--regimes plains,famine,brawl]
 //        [--founders all|none|ID,ID] [--evolved FILE:REALM,FILE:REALM] [--evolved-per 2] [--single] [--crowd N] [--seconds S]
 //        [--gamma 0.9997] [--lambda 0.995] [--sample-cap 16384] [--return-norm] [--epochs 2] [--minibatch 256] [--lr 0.003] [--critic-lr 0.003] [--hidden 32]
-//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--eval-every 0 --eval-seeds 16 --best FILE] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
+//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--kill-scope all|hunt] [--end-energy 0.5] [--end-bootstrap on|off] [--critic-time on|off] [--hunt-prey LO,HI] [--hunt-decoy LO,HI] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--eval-every 0 --eval-seeds 16 --best FILE] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
 // --from as rlTrain (founder:ID is a name of public/live-founders.json). The league holds main (trained), the history snapshots and the --founders
 // (default all) and --evolved creatures as frozen members; --evolved reads the groups of a saveCreatures.ts output (the first --evolved-per of each realm).
 // --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
@@ -13,6 +13,9 @@
 // 0 holds the whole sampled action for 3 ticks (the first E1 runs). --food-reward W adds W per food bite to the survival reward (0 by default).
 // --energy-shaping K adds potential shaping on energy, K x the survival minutes the energy buys a still body (K x perMinute / (60 x STILL_UPKEEP) per unit).
 // --energy-reward K adds K x that per unit x (E' - E) per tick instead, a net-energy reward without the potential's holding tax. --poison-cost C is the reward cost per poison bite (0.15). --kill-reward W adds W per kill (0 by default).
+// --end-bootstrap off: a body alive at the time cap ends on 0 instead of the critic's V(s_T) (as the single-env path); --critic-time off: the critic does not see the time left
+// (a time-blind critic); --end-energy X: the end reward per surviving body, X x min(1, energy / 300) (0.5 by default); --kill-scope hunt: the kill reward is paid only in hunt worlds.
+// --hunt-prey LO,HI and --hunt-decoy LO,HI draw each hunt dummy's start energy uniformly from the range (from the world seed) instead of the fixed 20 and 150.
 // --crowd and --seconds override the drawn world's body count and episode length (tests, probes). --rounds is the target total over all chunks.
 // --state FILE resumes from FILE when it exists and saves there at the end (Ppo, league, rng, counters) and every 25 rounds; it refuses to resume
 // when the other settings differ. --ckpt 300,900 --ckpt-dir DIR writes DIR/<n>.json (a learner file for t11Bench) the first round the run's cumulative
@@ -64,7 +67,7 @@ export async function heldOutScore(l: Learner, seeds: number, threads: number): 
 }
 
 // The new options join the resume settings only when set, so states saved before they existed still resume.
-const OPTIONAL_DEFAULTS = { killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16 } as const;
+const OPTIONAL_DEFAULTS = { endBootstrap: true, criticTime: true, endEnergy: SURVIVAL_REWARD.endEnergy, huntPrey: undefined, huntDecoy: undefined, killScope: "all", killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16 } as const;
 
 export interface SelfPlayOptions extends CoreOptions {
   from: string;
@@ -220,6 +223,14 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool): Promise<SelfPlayR
   return { logs, rounds: core.round, cpu, learner: core.learner(), league: core.league, worldCounter: core.save().worldCounter, stopped };
 }
 
+const onOff = (name: string, v: string | undefined): boolean => (v === "on" ? true : v === "off" ? false : fail(`--${name} must be on or off, got "${v}"`));
+function range(name: string, v: string | undefined): [number, number] | undefined {
+  if (v === undefined) return undefined;
+  const [lo, hi, ...rest] = v.split(",").map(Number);
+  if (rest.length || lo === undefined || hi === undefined || !Number.isFinite(lo) || !Number.isFinite(hi) || lo < 0 || hi < lo) fail(`--${name} must be LO,HI with 0 <= LO <= HI, got "${v}"`);
+  return [lo!, hi!];
+}
+
 function main(): Promise<void> {
   const { values } = strictArgs({
     options: {
@@ -227,6 +238,7 @@ function main(): Promise<void> {
       seed: { type: "string", default: "1" }, regimes: { type: "string", default: REGIMES.join(",") }, founders: { type: "string", default: "all" }, evolved: { type: "string", default: "" },
       "evolved-per": { type: "string", default: "2" }, single: { type: "boolean", default: false }, crowd: { type: "string", default: "0" }, seconds: { type: "string", default: "0" },
       gamma: { type: "string", default: String(DEFAULT_OPTIONS.gamma) }, lambda: { type: "string", default: String(DEFAULT_OPTIONS.lambda) }, "sample-cap": { type: "string", default: String(DEFAULT_OPTIONS.sampleCap) },
+      "end-bootstrap": { type: "string", default: "on" }, "critic-time": { type: "string", default: "on" }, "end-energy": { type: "string", default: String(SURVIVAL_REWARD.endEnergy) }, "kill-scope": { type: "string", default: "all" }, "hunt-prey": { type: "string" }, "hunt-decoy": { type: "string" },
       "return-norm": { type: "boolean", default: false }, "every-tick": { type: "string", default: "1" }, "food-reward": { type: "string", default: "0" }, "kill-reward": { type: "string", default: "0" }, "energy-shaping": { type: "string", default: "0" }, "energy-reward": { type: "string", default: "0" }, "poison-cost": { type: "string", default: String(SURVIVAL_REWARD.poisonCost) }, epochs: { type: "string", default: "2" }, minibatch: { type: "string", default: "256" }, lr: { type: "string", default: String(DEFAULT_OPTIONS.lr) },
       "critic-lr": { type: "string", default: String(DEFAULT_OPTIONS.criticLr) }, hidden: { type: "string", default: "32" }, entropy: { type: "string", default: "0" },
       "lr-decay": { type: "string", default: "0" }, "lr-end": { type: "string", default: "1" }, anchor: { type: "string", default: "0" }, "eval-every": { type: "string", default: "0" }, "eval-seeds": { type: "string", default: "16" }, best: { type: "string" },
@@ -248,6 +260,9 @@ function main(): Promise<void> {
     evolvedPer: positiveInt("evolved-per", values["evolved-per"]), single: values.single, crowd: positiveInt("crowd", values.crowd, 0), seconds: finiteNumber("seconds", values.seconds, 0),
     gamma: finiteNumber("gamma", values.gamma, 0, 1), lambda: finiteNumber("lambda", values.lambda, 0, 1), sampleCap: positiveInt("sample-cap", values["sample-cap"], 0), returnNorm: values["return-norm"],
     everyTick: values["every-tick"] === "1" ? true : values["every-tick"] === "0" ? false : fail(`--every-tick must be 0 or 1, got "${values["every-tick"]}"`), foodReward: finiteNumber("food-reward", values["food-reward"], 0), killReward: finiteNumber("kill-reward", values["kill-reward"], 0), energyShaping: finiteNumber("energy-shaping", values["energy-shaping"], 0), energyReward: finiteNumber("energy-reward", values["energy-reward"], 0), poisonCost: finiteNumber("poison-cost", values["poison-cost"], 0),
+    endBootstrap: onOff("end-bootstrap", values["end-bootstrap"]), criticTime: onOff("critic-time", values["critic-time"]), endEnergy: finiteNumber("end-energy", values["end-energy"], 0),
+    killScope: values["kill-scope"] === "all" || values["kill-scope"] === "hunt" ? values["kill-scope"] : fail(`--kill-scope must be all or hunt, got "${values["kill-scope"]}"`),
+    huntPrey: range("hunt-prey", values["hunt-prey"]), huntDecoy: range("hunt-decoy", values["hunt-decoy"]),
     epochs: positiveInt("epochs", values.epochs), minibatch: positiveInt("minibatch", values.minibatch), lr: finiteNumber("lr", values.lr, Number.MIN_VALUE), criticLr: finiteNumber("critic-lr", values["critic-lr"], Number.MIN_VALUE),
     hidden: positiveInt("hidden", values.hidden), entropy: finiteNumber("entropy", values.entropy, 0),
     lrDecay: positiveInt("lr-decay", values["lr-decay"], 0), lrEnd: finiteNumber("lr-end", values["lr-end"], Number.MIN_VALUE, 1), anchor: finiteNumber("anchor", values.anchor, 0),

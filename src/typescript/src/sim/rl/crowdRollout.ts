@@ -73,7 +73,8 @@ export interface BodyRollout extends Rollout {
   id: number;
   group: number;
   rewards: Float64Array; // per sample
-  boot: number; // V(s_T) the last sample bootstrapped on, 0 after a death
+  boot: number; // V(s_T) the last sample bootstrapped on, 0 after a death (or with bootstrap off)
+  vEnd: number; // the critic's V(s_T) at the time cap whether or not it was used, 0 for a body that died or an episode cut short
 }
 
 // One body's fate, learning or not. A body alive when the episode stopped early (every learning body dead) is censored at that time.
@@ -290,8 +291,8 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
 
   // A survivor is cut by the time cap, not dead: its last sample bootstraps on the critic at the final state (time left 0).
   const boots = new Float64Array(total);
-  const bootstrap = task.bootstrap !== false && full && bodies.some((b) => b.alive);
-  if (bootstrap) {
+  const vEnds = new Float64Array(total);
+  if (full && bodies.some((b) => b.alive)) {
     eco.prepareTick();
     eco.sensePhase();
     for (const b of bodies) {
@@ -300,7 +301,8 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const last = new Float32Array(stride);
       readInput(b, last, 0);
       last[stride - 1] = 0;
-      boots[b.id] = critics[b.policy]!.forward(task.policies[b.policy]!.critic, last)[0]!;
+      vEnds[b.id] = critics[b.policy]!.forward(task.policies[b.policy]!.critic, last)[0]!;
+      if (task.bootstrap !== false) boots[b.id] = vEnds[b.id]!;
     }
   }
   if (kernels) spareKernels = kernels;
@@ -317,7 +319,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     const { adv, ret } = computeGae(b.rewards, values, n, g, task.lambda, boots[b.id]!);
     let sum = 0;
     for (let k = 0; k < n; k++) sum += b.rewards[k]!;
-    rollouts[b.policy]!.push({ id: b.id, group: b.group, obs: b.obs.slice(0, n * stride), z: b.z.slice(0, n * ACTIONS), logp: b.logp.slice(0, n), adv, ret, reward: sum, rewards: b.rewards.slice(0, n), boot: boots[b.id]! });
+    rollouts[b.policy]!.push({ id: b.id, group: b.group, obs: b.obs.slice(0, n * stride), z: b.z.slice(0, n * ACTIONS), logp: b.logp.slice(0, n), adv, ret, reward: sum, rewards: b.rewards.slice(0, n), boot: boots[b.id]!, vEnd: vEnds[b.id]! });
   }
   return { rollouts, outcomes, ticks: played, full };
 }

@@ -40,6 +40,7 @@ export interface PpoOptions {
   sampleCap?: number; // most samples one update trains on, drawn evenly at random (deterministic per iteration) from the batch; 0 or unset: all
   batchedUpdate?: boolean; // the update runs a minibatch through the nets as matrices (mlpBatch.ts, bit-identical to the one-sample loops); on unless false
   returnNorm?: boolean; // the critic learns running-normalised returns (PopArt: its outputs stay in return units, so rollouts are unchanged); off by default
+  criticTime?: boolean; // false: a time-blind critic (the time-left input's weights are held at 0, so it sees a constant); on unless false
   anchor?: number; // decoupled decay of the policy weights toward the start genome, per Adam step theta -= lr x anchor x (theta - start); 0 or unset: none
 }
 
@@ -666,7 +667,15 @@ export class Ppo {
     this.policyAdam = new Adam(this.theta.length, this.options.lr);
     this.stdAdam = new Adam(ACTIONS, this.options.lr);
     this.criticAdam = new Adam(this.critic.length, this.options.criticLr);
+    this.blindCritic();
     if (this.options.sampleCap !== undefined && !(Number.isInteger(this.options.sampleCap) && this.options.sampleCap >= 0)) throw new Error("sampleCap must be a non-negative integer");
+  }
+
+  // criticTime false: zeroes the first-layer weights of the time-left input (the last input column), so the critic never sees the time.
+  private blindCritic(): void {
+    if (this.options.criticTime !== false) return;
+    const inputs = this.criticNet.sizes[0]!;
+    for (const w of [this.critic, this.criticN]) if (w) for (let h = 0; h < this.criticNet.sizes[1]!; h++) w[h * inputs + inputs - 1] = 0;
   }
 
   // Scales the policy and log-std Adam steps to options.lr x scale (an lr schedule; the critic keeps criticLr). Not saved: the caller sets it before each update.
@@ -713,6 +722,7 @@ export class Ppo {
       this.rn = { mean: 0, variance: 1, count: 0 };
       this.criticN.set(this.critic);
     }
+    this.blindCritic();
   }
 
   // Holds each sample for n ticks from the next update on (a schedule, e.g. 3 to explore from a fresh design, then 1).
@@ -1014,6 +1024,7 @@ export class Ppo {
         }
         this.stdAdam.step(this.logStd, gStd);
         this.criticAdam.step(cp, gCrit);
+        this.blindCritic();
         if (this.criticN) {
           this.critic.set(this.criticN);
           this.rescaleOutput(this.critic, 0, 1, -mu / sdR, 1 / sdR); // normalised -> raw: out * sd + mu
