@@ -9,6 +9,11 @@ The shared engine (src/sim outside sim/rl, wasm kernels, world step) belongs to 
 | Idea                                   | Mechanism                                                      | Measured factor                          | Verdict |
 | -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------- | ------- |
 | playSec, evalSec in the self-play log  | wall timers around `pool.play` and the held-out check          | none (measure only)                      | merged on perf-rl |
+| Live bench stops when every tracked copy is dead | `liveWorldScore` break on a poll tick (t11Bench.ts) | zero-brain learner, 3 alternating pairs, cpus 0,1: min 133.6 s vs 181.5 s (0.74), median 0.70; same per-world scores; survivors unchanged | kept |
+| Persistent workers for `scoreEnvs` (held-out check) | kept Workers take one job per message instead of a spawn plus module load per call | 6 calls of 1 seed x founders envs, 2 threads, 3 pairs: 6.7-12.2 s vs 26.6-35.9 s (min ratio 0.25); identical scores | kept |
+| rlProof through the helper pool | baselines, checkpoints on `RlPool.rewards`, `--learner ppo` on `Ppo.stepWith`; new `RlPool.setPlan` | ES proof (nibble, 5 pairs, 2 threads, cpus 0,1): min 9.84 vs 7.15 s (0.73), median 0.75; PPO: min 0.96, median 0.88 (not resolved at load 16); outputs equal | kept |
+| Longest-first dispatch in leaguePool | order jobs by seconds x bodies, results by id | sim from measured per-job CPU (12 rounds, 2 threads): 7.797 s both orders, oracle order only 5% better; wall pairs unresolved (load 17) | rejected |
+| Tapered ES batches in `RlPool.rewards` | shrinking last batches | sim from measured episode CPU: 0.78-1.00 of uniform, typical 0.92-0.99; wall A/B (5 pairs, rlBenchIter) min 25.8 vs 27.7 s, no gain | rejected |
 | t11 vs development rlBenchPpo          | 5 alternating pairs, small/big/lean, 3 iters                   | no difference beyond the ±10% spread     | study   |
 
 ## Baseline (perf-rl 46d0bf5a, 3 runs each, single thread on cpu 0 or 1, machine load 3 to 13)
