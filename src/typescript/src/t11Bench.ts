@@ -223,6 +223,7 @@ export async function liveWorldScore(learner: Learner, world: number, copies: nu
       const m = eco.get(t.id);
       if (m && m.founderId === t.id) { t.life = m.creature.state.ticksAlive * dt; t.children = m.children; t.food = m.eaten; t.poison = m.poisonBites; } else t.alive = false;
     }
+    if (eco.tick % poll === 0 && track.length && track.every((t) => !t.alive)) break; // every copy is dead and its scores froze at death
   }
   const life = track.map((t) => (t.alive ? seconds : t.life));
   const minutes = life.reduce((a, b) => a + b, 0) / 60;
