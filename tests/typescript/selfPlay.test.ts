@@ -173,7 +173,7 @@ describe("selfPlay", () => {
     const state = join(dir, "plain-state.json");
     await runSelfPlay({ ...tiny, rounds: 1, state });
     const settings = JSON.parse(readFileSync(state, "utf8")).settings as Record<string, unknown>;
-    for (const k of ["lrDecay", "lrEnd", "anchor", "evalEvery", "evalSeeds", "logStdMin"]) expect(k in settings).toBe(false);
+    for (const k of ["lrDecay", "lrEnd", "anchor", "evalEvery", "evalSeeds", "logStdMin", "memoryActions"]) expect(k in settings).toBe(false);
   }, 120_000);
 
   it("splits bodies with at least one for main and each opponent", () => {
