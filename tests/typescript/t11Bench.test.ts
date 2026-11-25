@@ -24,6 +24,16 @@ describe("t11Bench", () => {
     expect(TRANSFER_BASE).toBeGreaterThan(0);
     expect(Array.isArray(foundersEnvs())).toBe(true);
   });
+
+  it("refuses a second multi-thread call while the kept workers are busy, and works again after", { timeout: 60_000 }, async () => {
+    const l = randomLearner(TINY[0]!.env, 5);
+    const first = scoreEnvs([l], TINY, 4, 2);
+    await expect(scoreEnvs([l], TINY, 4, 2)).rejects.toThrow(/at once/);
+    const [a] = await first;
+    const [b] = await scoreEnvs([l], TINY, 4, 2);
+    expect(b).toEqual(a);
+    expect(a).toEqual((await scoreEnvs([l], TINY, 4, 1))[0]);
+  });
 });
 
 describe("t11Bench zero-food starvation share", () => {
