@@ -5,6 +5,7 @@ import { MlpBatch, SparseRows } from "../../src/typescript/src/sim/rl/mlpBatch.t
 import { Mlp, Ppo } from "../../src/typescript/src/sim/rl/ppo.ts";
 import type { PpoOptions } from "../../src/typescript/src/sim/rl/ppo.ts";
 import { createRng } from "../../src/typescript/src/sim/rng.ts";
+import { MlpKernel } from "../../src/typescript/src/sim/rl/mlpKernel.ts";
 import { setWasmDisabled } from "../../src/typescript/src/sim/wasm/loader.ts";
 import { rlGeneratedSource } from "../../src/typescript/scripts/buildRlWasm.ts";
 import { readFileSync } from "node:fs";
@@ -67,6 +68,37 @@ describe("MlpBatch", () => {
     check([20, 12, 12, 4], 2, 4, true, 3);
     check([20, 12, 12, 4], 2, 3, true, 4);
     check([9, 7, 5, 3], 3, 6, false, 5); // odd widths hit the row remainders
+  });
+});
+
+describe("MlpKernel memory limits", () => {
+  afterEach(() => setWasmDisabled(false));
+
+  it("throws a RangeError instead of wrapping the int32 bump pointer past 2 GB", () => {
+    const k = MlpKernel.create()!;
+    expect(() => k.alloc(2 ** 31 + 1024)).toThrow(RangeError);
+    expect(k.alloc(64)).toBe(0); // the failed alloc did not move the pointer
+  });
+
+  it("falls back to the JS loops, with the same numbers, when the kernel memory runs out", () => {
+    const sizes = [20, 12, 4];
+    const rng = createRng(5);
+    const params = Float32Array.from(randomGenome(sizes, rng));
+    const n = 9, obs = new Float32Array(n * 20);
+    for (let k = 0; k < obs.length; k++) obs[k] = rng.next() < 0.3 ? rng.next() - 0.5 : 0;
+    const order = Int32Array.from({ length: n }, (_, i) => i);
+    const run = (limit: boolean): string => {
+      const sp = new SparseRows(obs, n, 20);
+      if (limit) sp.kernel!.alloc = () => { throw new RangeError("kernel memory limit"); };
+      const net = new MlpBatch(sizes, 2, n);
+      net.forward(params, obs, 20, sp, order, 0, n);
+      return bits(net.out);
+    };
+    setWasmDisabled(true);
+    const js = run(false);
+    setWasmDisabled(false);
+    expect(run(true)).toBe(js);
+    expect(run(false)).toBe(js);
   });
 });
 

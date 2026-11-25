@@ -14,6 +14,7 @@ export interface MlpExports extends WebAssembly.Exports {
 }
 
 const PAGE = 65536;
+const MAX_BYTES = 2 ** 31 - 16; // the int32 pointers of the kernel calls stay positive
 const text = atob(MLP_WASM_BASE64);
 const BYTES = new Uint8Array(text.length);
 for (let i = 0; i < text.length; i++) BYTES[i] = text.charCodeAt(i);
@@ -43,12 +44,14 @@ export class MlpKernel {
     return this.x.mem.buffer;
   }
 
-  // A 16-byte aligned block of bytes; the memory grows by at least an eighth when it is short.
+  // A 16-byte aligned block of bytes; the memory grows by at least an eighth when it is short. Throws a RangeError past 2 GB (the pointers are int32) or when the grow fails.
   alloc(bytes: number): number {
     const ptr = this.top;
-    this.top = (ptr + bytes + 15) & ~15;
+    const top = Math.ceil((ptr + bytes) / 16) * 16;
+    if (!(top <= MAX_BYTES)) throw new RangeError("kernel memory limit");
     const have = this.x.mem.buffer.byteLength;
-    if (this.top > have) this.x.mem.grow(Math.ceil((Math.max(this.top, have + have / 8) - have) / PAGE));
+    if (top > have) this.x.mem.grow(Math.ceil((Math.min(MAX_BYTES, Math.max(top, have + have / 8)) - have) / PAGE));
+    this.top = top;
     return ptr;
   }
 }

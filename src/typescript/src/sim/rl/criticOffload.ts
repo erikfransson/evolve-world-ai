@@ -19,6 +19,15 @@ const OK = 7; // the critic gradient is finite
 const FAIL = 8; // the helper threw
 const ADAM_T = 9;
 const WAIT_MS = 600_000;
+const IDLE_MS = 250; // the idle helper's wait slice; it bumps BEAT each slice
+const STALL_MS = 5_000; // the caller gives up on a helper that has not read a command and has not beaten for this long
+const READY_MS = 30_000; // how long begin() waits for a fresh helper to start
+const ABORT = 3; // command code: the caller left the update, the helper returns to its message loop
+
+// Int32 slots of the flags block shared by the caller and the helper thread for its whole life (the caller is blocked, so events cannot reach it).
+export const FLAG_READY = 0; // helper: started
+export const FLAG_DEAD = 1; // set by the owner of the worker when it errored or exited
+export const FLAG_BEAT = 2; // helper: counts idle wait slices
 
 export interface CriticBegin {
   ctrl: SharedArrayBuffer; // Int32 x 16
@@ -27,11 +36,13 @@ export interface CriticBegin {
   outP: SharedArrayBuffer; // Float32: the trained weights, written at finish
   outM: SharedArrayBuffer; // Float64: Adam moments, written at finish
   outV: SharedArrayBuffer;
+  flags?: SharedArrayBuffer; // Int32 x 4, see FLAG_*
   sizes: number[]; stride: number; n: number; cap: number; useNorm: boolean; mu: number; sdR: number; lr: number;
   obs: Float32Array; ret: Float64Array; params: Float32Array; adam: AdamState;
 }
 
 export interface CriticPort {
+  flags?: SharedArrayBuffer; // when given, begin() waits for the helper's ready flag and the waits watch the dead flag and the heartbeat
   post(msg: CriticBegin): void;
   close(): void;
 }
@@ -41,6 +52,7 @@ export function criticHelperRun(b: CriticBegin): void {
   const ctrl = new Int32Array(b.ctrl);
   const normOut = new Float64Array(b.norm);
   const order = new Int32Array(b.order);
+  const flags = b.flags ? new Int32Array(b.flags) : null;
   try {
     const params = Float32Array.from(b.params);
     const adam = new Adam(params.length, b.lr);
@@ -51,11 +63,18 @@ export function criticHelperRun(b: CriticBegin): void {
     const rec = { norm: 0 };
     let seen = 0;
     for (;;) {
-      while (Atomics.load(ctrl, CMD_SEQ) === seen) Atomics.wait(ctrl, CMD_SEQ, seen, WAIT_MS);
+      while (Atomics.load(ctrl, CMD_SEQ) === seen) {
+        if (Atomics.wait(ctrl, CMD_SEQ, seen, flags ? IDLE_MS : WAIT_MS) === "timed-out" && flags) Atomics.add(flags, FLAG_BEAT, 1);
+      }
       seen = Atomics.load(ctrl, CMD_SEQ);
       const code = ctrl[CODE]!, apply = ctrl[APPLY]!, start = ctrl[START]!, end = ctrl[END]!;
       Atomics.store(ctrl, TAKEN, seen);
       Atomics.notify(ctrl, TAKEN);
+      if (code === ABORT) {
+        Atomics.store(ctrl, ACK, seen);
+        Atomics.notify(ctrl, ACK);
+        return;
+      }
       if (apply === 1) adam.step(params, g);
       if (code === 2) {
         new Float32Array(b.outP).set(params);
@@ -99,12 +118,41 @@ export class CriticOffload {
   private outM: Float64Array<ArrayBufferLike> = new Float64Array(0);
   private outV: Float64Array<ArrayBufferLike> = new Float64Array(0);
   private seq = 0;
+  private active = false; // an update began and has not finished
   private readonly port: CriticPort;
-  constructor(port: CriticPort) {
+  private readonly flags: Int32Array | null;
+  private readonly readyMs: number;
+  private readonly stallMs: number;
+  constructor(port: CriticPort, opts: { readyMs?: number; stallMs?: number } = {}) {
     this.port = port;
+    this.flags = port.flags ? new Int32Array(port.flags) : null;
+    this.readyMs = opts.readyMs ?? READY_MS;
+    this.stallMs = opts.stallMs ?? STALL_MS;
   }
 
-  begin(job: Omit<CriticBegin, "ctrl" | "norm" | "order" | "outP" | "outM" | "outV">): void {
+  // Throws a clear error when the helper never started or has died.
+  private alive(): void {
+    const f = this.flags;
+    if (!f) return;
+    const t0 = Date.now();
+    while (!Atomics.load(f, FLAG_READY)) {
+      if (Atomics.load(f, FLAG_DEAD)) throw new Error("critic helper died before it started");
+      if (Date.now() - t0 > this.readyMs) throw new Error("critic helper did not start");
+      Atomics.wait(f, FLAG_READY, 0, 50);
+    }
+    if (Atomics.load(f, FLAG_DEAD)) throw new Error("critic helper died");
+  }
+
+  // Frees a helper still inside an update the caller left (it threw): the helper returns to its message loop. Throws when it does not answer.
+  private abort(): void {
+    this.active = false;
+    this.post(ABORT, 0, 0, 0);
+    this.wait(ACK, (v) => v === this.seq);
+  }
+
+  begin(job: Omit<CriticBegin, "ctrl" | "norm" | "order" | "outP" | "outM" | "outV" | "flags">): void {
+    this.alive();
+    if (this.active) this.abort();
     const sab = (bytes: number): SharedArrayBuffer => new SharedArrayBuffer(bytes);
     const ctrl = sab(16 * 4), norm = sab(8), order = sab(job.n * 4), outP = sab(job.params.length * 4), outM = sab(job.adam.m.length * 8), outV = sab(job.adam.v.length * 8);
     this.ctrl = new Int32Array(ctrl);
@@ -114,7 +162,8 @@ export class CriticOffload {
     this.outM = new Float64Array(outM);
     this.outV = new Float64Array(outV);
     this.seq = 0;
-    this.port.post({ ...job, ctrl, norm, order, outP, outM, outV });
+    this.active = true;
+    this.port.post({ ...job, ctrl, norm, order, outP, outM, outV, ...(this.port.flags ? { flags: this.port.flags } : {}) });
   }
 
   // The order of the epoch's samples; call between minibatches (after the last run's result was collected).
@@ -124,11 +173,20 @@ export class CriticOffload {
 
   private wait(idx: number, until: (v: number) => boolean): void {
     const c = this.ctrl;
+    const f = this.flags;
     const t0 = Date.now();
+    let beat = f ? Atomics.load(f, FLAG_BEAT) : 0, tBeat = t0;
     for (let v = Atomics.load(c, idx); !until(v); v = Atomics.load(c, idx)) {
       if (Atomics.load(c, FAIL)) throw new Error("critic helper failed");
-      if (Date.now() - t0 > WAIT_MS) throw new Error("critic helper timed out");
-      Atomics.wait(c, idx, v, 1000);
+      const now = Date.now();
+      if (now - t0 > WAIT_MS) throw new Error("critic helper timed out");
+      if (f) {
+        if (Atomics.load(f, FLAG_DEAD)) throw new Error("critic helper died");
+        // An idle helper beats; one that has not read the command and is silent is gone (a busy one has read it, so TAKEN waits end).
+        const b = Atomics.load(f, FLAG_BEAT);
+        if (b !== beat) { beat = b; tBeat = now; } else if (idx === TAKEN && now - tBeat > this.stallMs) throw new Error("critic helper is not responding");
+      }
+      Atomics.wait(c, idx, v, f ? 200 : 1000);
     }
   }
 
@@ -155,6 +213,7 @@ export class CriticOffload {
   finish(step: boolean): { params: Float32Array; adam: AdamState } {
     this.post(2, step ? 1 : 0, 0, 0);
     this.wait(ACK, (v) => v === this.seq);
+    this.active = false;
     return { params: this.outP, adam: { m: Array.from(this.outM), v: Array.from(this.outV), t: this.ctrl[ADAM_T]! } };
   }
 
