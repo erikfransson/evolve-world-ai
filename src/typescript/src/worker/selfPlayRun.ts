@@ -55,6 +55,7 @@ export function coreOptions(s: SelfPlaySettings, seed: number): CoreOptions {
     lrDecay: Math.round(clamp(s.lrDecay, 0, 100000, 0)),
     lrEnd: clamp(s.lrEnd, 0.01, 1, 1),
     anchor: clamp(s.anchor, 0, 0.1, 0),
+    criticWarmup: Math.round(clamp(s.criticWarmup, 0, 200, 0)),
   };
 }
 

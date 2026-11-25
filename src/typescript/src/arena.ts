@@ -8,7 +8,7 @@ import { loadPool } from "./sim/seedPool.ts";
 import { parseFounders } from "./live/founders.ts";
 import type { Founder } from "./live/founders.ts";
 import type { PoolEntry } from "./sim/seedPool.ts";
-import { layoutConfig, libraryFits, poolLearner } from "./sim/rl/env.ts";
+import { TRAINED_START_WARMUP, layoutConfig, libraryFits, poolLearner } from "./sim/rl/env.ts";
 import type { EnvSpec, Learner, Rivals } from "./sim/rl/env.ts";
 import { ENVS, RECOMMENDED_MIX } from "./sim/rl/envs.ts";
 import { KINDS, MAX_FILE_BYTES, creatureFile, fileLearner, parseCreatureFile } from "./sim/rl/creatureFile.ts";
@@ -521,7 +521,7 @@ function begin(): void {
   if (typeof start === "string" || envs.length === 0) return;
   const cfg = runForm.read();
   const layouts = layoutsPerEnv(cfg.tiles, envs.length);
-  const options = startOptions(cfg, DECAY);
+  const options = startOptions(cfg, DECAY, source() === "design" ? 0 : TRAINED_START_WARMUP);
   const seed = Math.floor(Math.random() * 0x7fffffff);
   run = { kind: kind(), method: cfg.method, envs, plan: { ...start.learner.plan, hiddenLayers: start.learner.plan.hiddenLayers.slice() }, from: start.from, iterations: options.iterations, its: [], poisonCost: options.poisonCost ?? null, startHeld: null, startPerEnv: null, latest: null, nextEnvs: null };
   worker?.terminate();

@@ -61,6 +61,7 @@ export interface CoreOptions {
   huntPrey?: [number, number]; // hunt dummies' start energy ranges (default the fixed HUNT values)
   huntDecoy?: [number, number];
   killScope?: "all" | "hunt"; // hunt: the kill reward is paid only in hunt worlds (default all)
+  criticWarmup?: number; // first K rounds update the critic only (policy frozen, still playing); main updates, lr decay, checks and averaging count policy updates (default 0)
   memoryActions?: boolean; // the memory targets are sampled actions that PPO trains (PpoOptions.memoryActions, default off)
 }
 
@@ -103,6 +104,7 @@ export interface RoundLog {
   playSec?: number; // wall seconds of the worlds' play (pool.play)
   evalSec?: number; // wall seconds of the held-out check this round (0 when none)
   heldOut?: HeldScore; // the held-out check after this update (evalEvery)
+  warmup?: boolean; // a critic-only round (criticWarmup): the policy did not move
   best?: boolean; // that check is the best so far
   bootMean?: number; // mean critic V at the time cap over the bodies alive then (used as the bootstrap only with endBootstrap)
   evMid?: number; // critic explained variance on this update's samples with more than 10% of the episode left
@@ -180,7 +182,7 @@ export class SelfPlayCore {
     this.league = createLeague(lcfg);
     setTrained(this.league, "main", start);
     for (const m of fixed) addFixed(this.league, m.id, m.role, m.learner);
-    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, ...(o.criticTime === false ? { criticTime: false } : {}), entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}), ...(o.logStdMin !== undefined ? { logStdMin: o.logStdMin } : {}), ...(o.memoryActions ? { memoryActions: true } : {}) };
+    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, ...(o.criticTime === false ? { criticTime: false } : {}), entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}), ...(o.logStdMin !== undefined ? { logStdMin: o.logStdMin } : {}), ...(o.memoryActions ? { memoryActions: true } : {}), ...(o.criticWarmup ? { criticWarmup: o.criticWarmup } : {}) };
     this.ppo = new Ppo([BLANK_ENV], start, sizes, ppoOptions, o.seed, null, null);
   }
 
@@ -292,6 +294,7 @@ export class SelfPlayCore {
     }
     const varMid = yy / nm - (ys / nm) ** 2;
     const evMid = nm > 0 && varMid > 1e-12 ? 1 - ee / nm / varMid : 0;
+    const warm = this.ppo.iter < (o.criticWarmup ?? 0);
     const tl = performance.now();
     const step = this.ppo.learn(rollouts);
     const learnSec = (performance.now() - tl) / 1000;
@@ -306,13 +309,13 @@ export class SelfPlayCore {
       if (t < -0.5) brake++;
       decisions++;
     }
-    const ev = recordUpdates(live, "main", 1, { plan: start.plan, genome: Float32Array.from(this.ppo.theta) });
-    if (o.avgEvery > 0 && live.mainUpdates % o.avgEvery === 0) {
+    const ev = warm ? { snapshot: null } : recordUpdates(live, "main", 1, { plan: start.plan, genome: Float32Array.from(this.ppo.theta) });
+    if (!warm && o.avgEvery > 0 && live.mainUpdates % o.avgEvery === 0) {
       this.avgRing.push(Float32Array.from(this.ppo.theta));
       if (this.avgRing.length > o.avgKeep) this.avgRing.shift();
     }
     const te = performance.now();
-    const held = o.evalEvery > 0 && live.mainUpdates % o.evalEvery === 0 ? await this.check() : null;
+    const held = !warm && o.evalEvery > 0 && live.mainUpdates % o.evalEvery === 0 ? await this.check() : null;
     const evalSec = held ? (performance.now() - te) / 1000 : 0;
     this.round++;
     const minutes = sum(lives) / 60;
@@ -320,7 +323,7 @@ export class SelfPlayCore {
       round: this.round, updates: live.mainUpdates, worlds: o.worlds, samples: rollouts.reduce((s, b) => s + b.logp.length, 0), bodies: rollouts.length,
       mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), poison: mean(poisons), foodPerMin: sum(foods) / minutes, thrust: thrust / decisions, brake: brake / decisions, turnSat: turnSat / decisions, thrustSat: thrustSat / decisions, killsPerMin: kills / minutes, poisonPerMin: sum(poisons) / minutes, regimes, opponents,
       train: step.train, kl: this.ppo.lastKl, lr: o.lr * lrScale, logStd: dg.logStd, explainedVar: dg.explainedVar, clipFrac: dg.clipFrac, gradNorm: dg.gradNorm, saturated: dg.saturated,
-      bootMean: ends.length ? mean(ends) : 0, evMid, thetaNorm: Math.hypot(...dg.layerNorm), learnSec, playSec, evalSec, ...(held ?? {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
+      bootMean: ends.length ? mean(ends) : 0, evMid, thetaNorm: Math.hypot(...dg.layerNorm), learnSec, playSec, evalSec, ...(warm ? { warmup: true } : {}), ...(held ?? {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
     };
   }
 }

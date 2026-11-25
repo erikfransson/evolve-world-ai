@@ -44,6 +44,7 @@ export interface PpoOptions {
   returnNorm?: boolean; // the critic learns running-normalised returns (PopArt: its outputs stay in return units, so rollouts are unchanged); off by default
   criticTime?: boolean; // false: a time-blind critic (the time-left input's weights are held at 0, so it sees a constant); on unless false
   anchor?: number; // decoupled decay of the policy weights toward the start genome, per Adam step theta -= lr x anchor x (theta - start); 0 or unset: none
+  criticWarmup?: number; // the first K updates (Ppo.iter < K) train the critic only: policy and log-std stay put, their Adam starts at update K; 0 or unset: none
   memoryActions?: boolean; // the memory-target outputs are sampled actions too (own log-std each); the mean, i.e. the engine's forward, still deploys; off unless true
 }
 
@@ -966,6 +967,7 @@ export class Ppo {
     const dV = new Float64Array(1);
     const dV2 = new Float64Array(1);
     const order = Array.from({ length: b.n }, (_, i) => i);
+    const warm = this.iter < (o.criticWarmup ?? 0); // critic-only update: the policy keeps playing but does not move
     let stop = false;
     this.lastEpochs = 0;
     const before = o.diag ? this.diagBatch(b) : null;
@@ -1058,12 +1060,14 @@ export class Ppo {
           this.dgrad.critN++;
           this.dgrad.crit += rec.norm;
         }
-        this.policyAdam.step(this.theta, gPol);
-        if (o.anchor) {
-          const k = this.policyAdam.lr * o.anchor;
-          for (let i = 0; i < this.theta.length; i++) this.theta[i]! -= k * (this.theta[i]! - this.start[i]!);
+        if (!warm) {
+          this.policyAdam.step(this.theta, gPol);
+          if (o.anchor) {
+            const k = this.policyAdam.lr * o.anchor;
+            for (let i = 0; i < this.theta.length; i++) this.theta[i]! -= k * (this.theta[i]! - this.start[i]!);
+          }
+          this.stdAdam.step(this.logStd, gStd);
         }
-        this.stdAdam.step(this.logStd, gStd);
         if (off) pend = true;
         else {
           this.criticAdam.step(cp, gCrit);
@@ -1074,7 +1078,7 @@ export class Ppo {
           this.critic.set(this.criticN);
           this.rescaleOutput(this.critic, 0, 1, -mu / sdR, 1 / sdR); // normalised -> raw: out * sd + mu
         }
-        for (let a = 0; a < this.A; a++) this.logStd[a] = Math.min(LOG_STD_RANGE[1], Math.max(o.logStdMin ?? LOG_STD_RANGE[0], this.logStd[a]!));
+        if (!warm) for (let a = 0; a < this.A; a++) this.logStd[a] = Math.min(LOG_STD_RANGE[1], Math.max(o.logStdMin ?? LOG_STD_RANGE[0], this.logStd[a]!));
       }
     }
     if (off) {
