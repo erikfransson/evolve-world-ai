@@ -12,7 +12,7 @@ import { planUpkeep } from "../sim/sensors.ts";
 import { ALL_REGIMES, configFor, draw } from "../sim/rl/selfplayWorlds.ts";
 import { SELFPLAY_PRESETS, HELD_SEEDS_DEFAULT } from "../worker/selfPlayProtocol.ts";
 import type { SelfPlayIn, SelfPlayOut } from "../worker/selfPlayProtocol.ts";
-import { DEFAULT_REGIMES, DEFAULT_SELFPLAY, DEFAULT_START_FOUNDER, PREDATION_KILL, REGIME_TEXT, SELFPLAY_FORM, matchPreset, presetConfig, settingsOf } from "./selfplayForm.ts";
+import { DEFAULT_REGIMES, DEFAULT_SELFPLAY, DEFAULT_START_FOUNDER, PREDATION_KILL, REGIME_TEXT, SELFPLAY_FORM, matchPreset, presetConfig, presetFor, settingsOf } from "./selfplayForm.ts";
 import { Chart } from "./selfplayChart.ts";
 import { applyOut, curves, emptyView, heldChange, opponentMix, worldMix } from "./selfplayState.ts";
 import type { SelfPlayStatus, SelfPlayView } from "./selfplayState.ts";
@@ -154,9 +154,11 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     syncRegimes();
   };
 
+  let lastPreset: string | null = null; // the preset the form last matched, for the long-run settings of an edited one
   function showPreset(): void {
     showKillHint();
     const id = matchPreset(form.read());
+    if (id) lastPreset = id;
     document.querySelectorAll<HTMLInputElement>("input[name=spPreset]").forEach((r) => (r.checked = r.value === id));
     $("spPresetDesc").textContent = SELFPLAY_PRESETS.find((p) => p.id === id)?.description ?? "Custom settings.";
   }
@@ -208,7 +210,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
       });
     };
     send({
-      type: "start", learner: serialiseLearner(start.learner), from: start.from, settings: settingsOf(cfg, chosen, matchPreset(cfg)), leagueFounders: input("spLeagueFounders").checked,
+      type: "start", learner: serialiseLearner(start.learner), from: start.from, settings: settingsOf(cfg, chosen, presetFor(cfg, lastPreset)), leagueFounders: input("spLeagueFounders").checked,
       seed: Math.floor(Math.random() * 0x7fffffff), rounds: cfg.rounds, heldEvery: cfg.heldEvery, heldSeeds: HELD_SEEDS_DEFAULT, gentle: input("spGentle").checked,
       poolUrl: urls.pool, libraryUrl: urls.library, foundersUrl: urls.founders,
     });

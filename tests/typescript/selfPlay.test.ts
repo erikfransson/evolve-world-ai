@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
@@ -137,6 +137,23 @@ describe("selfPlay", () => {
     const second = await runSelfPlay({ ...opts, state });
     expect(core(second.logs[0]!)).toEqual(core(whole.logs[1]!));
     expect(JSON.parse(readFileSync(state, "utf8")).best).toBe(top);
+  }, 240_000);
+
+  it("resets the saved best held-out score when the state predates the current check", async () => {
+    const opts = { ...tiny, evalEvery: 1, evalSeeds: 1 };
+    const kept = join(dir, "cv-kept.json"), old = join(dir, "cv-old.json");
+    for (const f of [kept, old]) await runSelfPlay({ ...opts, rounds: 1, state: f });
+    const edit = (f: string, drop: boolean): void => {
+      const st = JSON.parse(readFileSync(f, "utf8"));
+      st.best = 99;
+      if (drop) delete st.checkVersion;
+      writeFileSync(f, JSON.stringify(st));
+    };
+    edit(kept, false); edit(old, true);
+    await runSelfPlay({ ...opts, rounds: 2, state: kept });
+    await runSelfPlay({ ...opts, rounds: 2, state: old });
+    expect(JSON.parse(readFileSync(kept, "utf8")).best).toBe(99);
+    expect(JSON.parse(readFileSync(old, "utf8")).best).toBeLessThan(99);
   }, 240_000);
 
   it("--log-std-min reaches Ppo: a floor above the start raises the log-std, and a state saved with it resumes", async () => {

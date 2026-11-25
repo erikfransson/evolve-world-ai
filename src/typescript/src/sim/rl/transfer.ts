@@ -91,7 +91,8 @@ const seedCount = (g: GenomeResult): number => Object.values(g.envs)[0]?.surviva
 
 // Per metric, the mean over the given envs of each seed's value (envs weighted equally).
 function overEnvs(g: GenomeResult, ids: readonly string[], metric: Metric): number[] {
-  return Array.from({ length: seedCount(g) }, (_, s) => mean(ids.map((id) => g.envs[id]![metric][s]!)));
+  const absent = ids.some((id) => !g.envs[id]![metric]); // an older baseline file lacks newer metrics: report NaN
+  return Array.from({ length: seedCount(g) }, (_, s) => (absent ? NaN : mean(ids.map((id) => g.envs[id]![metric][s]!))));
 }
 
 export interface Summary {

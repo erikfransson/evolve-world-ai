@@ -69,7 +69,7 @@ export const HUNT = { preyShare: 0.5, decoyShare: 0.2, preyEnergy: 20, decoyEner
 // Search knobs: the bodies start together within startRadius of a random point, and the nearest food is at least clearMult x the learner's ray length
 // (draw's `ray`, 120 by default) from every start, so the food is never in sight at the start. 1 to 3 patches at random spots, varied radius.
 export const SEARCH = { patches: [1, 3] as [number, number], radius: [0.1, 0.22] as [number, number], startRadius: 40, clearMult: [1.1, 1.7] as [number, number], baseRay: 120 } as const;
-// Roam knobs: 5-7 food clusters whose centres lie spaceMult x the learner's ray length from their nearest neighbour (so the next cluster is out of sight
+// Roam knobs: several food clusters (6-9, fewer when a long ray leaves less room) whose centres lie spaceMult x the learner's ray length from their nearest neighbour (so the next cluster is out of sight
 // from the edge of the last), each holding a weighted share of the food. They never refill (the engine regrows only at random spots, a small 1 - startShare share).
 export const ROAM = { clusters: [6, 9] as [number, number], radius: [34, 52] as [number, number], spaceMult: [1.15, 2] as [number, number], weight: [0.6, 1.4] as [number, number] } as const;
 export const EXPLORE = { patches: [3, 4] as [number, number], radius: [0.05, 0.08] as [number, number] } as const;
@@ -95,7 +95,7 @@ interface Spec {
   patches?: boolean; // explore: all food in a few far-apart rich patches
   energyShare?: [number, number]; // start energy as a share of T x STILL_UPKEEP (default START_ENERGY_SHARE)
   search?: boolean; // search: bodies start together at a random point, nearly all food in 1-3 patches beyond ray range
-  roam?: boolean; // roam: all start food in 6-9 small clusters a ray length or two apart, bodies start clear of the clusters
+  roam?: boolean; // roam: all start food in several small clusters a ray length or two apart, bodies start clear of the clusters
 }
 
 // Mean of ecoConfig seasonFactor over one full year with winterFood 0.4: (1 + 0.4) / 2 (a test integrates the engine curve).
@@ -130,7 +130,10 @@ const SPECS: Record<Regime, Spec> = {
 export const SPEC_OF = (r: Regime): Readonly<Spec> => SPECS[r];
 export const START_ENERGY_SHARE: [number, number] = [0.34, 0.41]; // E0 = T x share x STILL_UPKEEP, so a still body dies at 0.33 to 0.42 T
 
-export function draw(regime: Regime, seed: number, ray: number = SEARCH.baseRay): WorldDraw { // ray: the learner's ray length, only search reads it
+const CLEAR_SCALE = [1, 1, 0.7, 0.5, 0.3, 0.15, 0]; // search: clearance factor per attempt, the last needs only the start radius
+const ROAM_SCALE = [1, 0.7, 0.5, 0.35, 0.25, 0.15, 0]; // roam: spacing factor per attempt, the last has no spacing limit
+
+export function draw(regime: Regime, seed: number, ray: number = SEARCH.baseRay): WorldDraw { // ray: the learner's ray length, search and roam read it
   const s = SPECS[regime];
   const rng = createRng(deriveSeed(seed, 0x5e1f ^ ALL_REGIMES.indexOf(regime)));
   const crowd = rng.int(s.crowd[1] - s.crowd[0] + 1) + s.crowd[0];
@@ -196,11 +199,11 @@ export function draw(regime: Regime, seed: number, ray: number = SEARCH.baseRay)
     const short = Math.min(w, h), m = 30;
     let mult = rng.range(SEARCH.clearMult[0], SEARCH.clearMult[1]);
     const centres: { x: number; y: number; r: number }[] = [];
-    for (let attempt = 0; attempt < 2 && centres.length === 0; attempt++) {
-      // attempt 1 (no patch fits around that start): the middle of the world and the smallest clearance
+    for (let attempt = 0; attempt < CLEAR_SCALE.length && centres.length === 0; attempt++) {
+      // attempt 1 (no patch fits around that start): the middle of the world and the smallest clearance; later ones (very long rays) shrink the clearance until a patch fits
       if (attempt) mult = SEARCH.clearMult[0];
       start = attempt ? { x: w / 2, y: h / 2 } : { x: rng.range(m, w - m), y: rng.range(m, h - m) };
-      const clear = mult * ray + SEARCH.startRadius;
+      const clear = mult * ray * CLEAR_SCALE[attempt]! + SEARCH.startRadius;
       for (let t = 0; centres.length < n && t < 300; t++) {
         const r = rng.range(SEARCH.radius[0], SEARCH.radius[1]) * short;
         const c = { x: rng.range(m, w - m), y: rng.range(m, h - m), r };
@@ -227,12 +230,16 @@ export function draw(regime: Regime, seed: number, ray: number = SEARCH.baseRay)
     const n = rng.int(ROAM.clusters[1] - ROAM.clusters[0] + 1) + ROAM.clusters[0];
     const cl: { x: number; y: number; r: number }[] = [];
     const gap = (a: { x: number; y: number }, b: { x: number; y: number }): number => Math.hypot(a.x - b.x, a.y - b.y);
-    for (let t = 0; cl.length < n && t < 4000; t++) {
-      const r = rng.range(ROAM.radius[0], ROAM.radius[1]), m = r + 20;
-      const c = { x: rng.range(m, w - m), y: rng.range(m, h - m), r };
-      if (cl.length === 0) { cl.push(c); continue; }
-      const near = Math.min(...cl.map((o) => gap(o, c))); // nearest other cluster: 1.15 to 2 rays away, so the next one is out of sight from the edge of this one
-      if (near >= ROAM.spaceMult[0] * ray && near <= ROAM.spaceMult[1] * ray) cl.push(c);
+    for (let attempt = 0; attempt < ROAM_SCALE.length && cl.length < 3; attempt++) { // a long ray does not fit 3 clusters: shrink the spacing until it does
+      cl.length = 0;
+      const f = ROAM_SCALE[attempt]!;
+      for (let t = 0; cl.length < n && t < 4000; t++) {
+        const r = rng.range(ROAM.radius[0], ROAM.radius[1]), m = r + 20;
+        const c = { x: rng.range(m, w - m), y: rng.range(m, h - m), r };
+        if (cl.length === 0) { cl.push(c); continue; }
+        const near = Math.min(...cl.map((o) => gap(o, c))); // nearest other cluster: 1.15 to 2 rays away, so the next one is out of sight from the edge of this one
+        if (near >= ROAM.spaceMult[0] * ray * f && (f === 0 || near <= ROAM.spaceMult[1] * ray * f)) cl.push(c);
+      }
     }
     if (cl.length < 3) throw new Error(`roam: ${cl.length} clusters fit a ${w}x${h} world with rays of ${ray}`);
     const wt = cl.map(() => rng.range(ROAM.weight[0], ROAM.weight[1])), tot = wt.reduce((a, b) => a + b, 0);

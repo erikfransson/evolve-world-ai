@@ -130,6 +130,8 @@ export function splitBodies(crowd: number, selfShare: number, opponents: readonl
   return { main, counts: Array.from({ length: k }, (_, i) => Math.floor(rest / k) + (i < rest % k ? 1 : 0)) };
 }
 
+export const CHECK_VERSION = 1; // bump when the held-out check changes what its scores mean
+
 export interface CoreState {
   ppo: ReturnType<Ppo["save"]>;
   league: unknown;
@@ -137,6 +139,7 @@ export interface CoreState {
   worldCounter: number;
   round: number;
   best?: number | null; // best held-out survival so far, saved only with evalEvery
+  checkVersion?: number; // the held-out check that scored best (absent: before the founders-rival check, so best is stale)
   avg?: number[][]; // the average's weight snapshots, saved only with avgEvery
 }
 
@@ -186,7 +189,7 @@ export class SelfPlayCore {
   }
 
   save(): CoreState {
-    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round, ...(this.o.evalEvery > 0 ? { best: this.best } : {}), ...(this.o.avgEvery > 0 ? { avg: this.avgRing.map((t) => Array.from(t)) } : {}) };
+    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round, ...(this.o.evalEvery > 0 ? { best: this.best, checkVersion: CHECK_VERSION } : {}), ...(this.o.avgEvery > 0 ? { avg: this.avgRing.map((t) => Array.from(t)) } : {}) };
   }
 
   load(saved: CoreState, glen: (plan: Learner["plan"]) => number): void {
@@ -195,7 +198,7 @@ export class SelfPlayCore {
     this.rng.state = saved.rng;
     this.worldCounter = saved.worldCounter;
     this.round = saved.round;
-    this.best = saved.best ?? null;
+    this.best = (saved.checkVersion ?? 0) >= CHECK_VERSION ? saved.best ?? null : null; // an older check scored a different thing: the next check sets a new best
     this.avgRing = (saved.avg ?? []).map((t) => Float32Array.from(t));
   }
 

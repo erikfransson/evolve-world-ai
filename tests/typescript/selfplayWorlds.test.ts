@@ -223,6 +223,14 @@ describe("selfplayWorlds", () => {
 
   // Roam: 6-9 food clusters 1.15 to 2 rays apart, bodies start in the gaps. Probe, 24 seeds (S/roam/probe.ts, homogeneous crowd, life / survival / starved after eating
   // of the dead): still 0.43 / 0 / 0, full thrust 0.15 / 0.06 / 0.06, Grazer 0.78 / 0.57 / 0.71, Gentle Grazer 0.79 / 0.61 / 0.67, base-h2 0.75 / 0.51 / 0.59.
+  it.each(["roam", "search"] as const)("%s draws never throw at long rays, with a world and clusters or patches", (regime) => {
+    for (const ray of [250, 300, 400]) for (let seed = 1; seed <= 100; seed++) {
+      const w = draw(regime, seed, ray);
+      expect(regime === "roam" ? w.clusters!.length : w.start ? 3 : 0).toBeGreaterThanOrEqual(3);
+      expect(w.items!.length).toBeGreaterThan(0);
+    }
+  });
+
   it.each([120, 180])("roam (rays %i): draws are deterministic, in spec, clusters spaced by the ray, start food only in clusters, bodies start clear of them", (ray) => {
     for (let seed = 1; seed <= 40; seed++) {
       const w = draw("roam", seed, ray);

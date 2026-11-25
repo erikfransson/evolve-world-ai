@@ -4,7 +4,7 @@ import { checkLearner } from "../../src/typescript/src/sim/rl/library.ts";
 import type { Learner } from "../../src/typescript/src/sim/rl/env.ts";
 import { BLANK_ENV, randomLearner, runEpisode } from "../../src/typescript/src/sim/rl/env.ts";
 import { HELD_BASE } from "../../src/typescript/src/sim/rl/trainer.ts";
-import { GROUPS, METRICS, TRANSFER_BASE, batteryEnvs, pairedDifference, t975, tInterval, transferEpisode, transferSeeds } from "../../src/typescript/src/sim/rl/transfer.ts";
+import { GROUPS, METRICS, TRANSFER_BASE, batteryEnvs, pairedDifference, summarise, t975, tInterval, transferEpisode, transferSeeds } from "../../src/typescript/src/sim/rl/transfer.ts";
 import type { GenomeResult, PerSeed } from "../../src/typescript/src/sim/rl/transfer.ts";
 
 const POISON_ENV = { ...BLANK_ENV, id: "t-poison", size: [200, 200] as [number, number], food: 0, poison: 40, seconds: 10, poisonDamage: 10 };
@@ -45,6 +45,18 @@ describe("transfer battery", () => {
     expect(d.all.survival.mean).toBeCloseTo(0.5);
     expect(d.byEnv.y!.survival.mean).toBe(0);
     expect(d.byGroup.small!.survival.mean).toBe(1);
+  });
+
+  it("pairs against an older baseline that lacks a newer metric: that metric is NaN, the rest unchanged", () => {
+    const per = (v: number): PerSeed => Object.fromEntries(METRICS.map((m) => [m, [v, v + 1, v + 2]])) as PerSeed;
+    const old = per(0) as Partial<PerSeed>;
+    delete old.zeroFood;
+    const a: GenomeResult = { name: "a", source: "", envs: { x: per(1) } };
+    const b: GenomeResult = { name: "b", source: "", envs: { x: old as PerSeed } };
+    const d = pairedDifference(a, b, { x: "small" });
+    expect(d.all.zeroFood.mean).toBeNaN();
+    expect(d.all.survival.mean).toBeCloseTo(1);
+    expect(summarise(b, { x: "small" }).all.zeroFood).toBeNaN();
   });
 });
 

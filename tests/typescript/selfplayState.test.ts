@@ -1,5 +1,5 @@
 import { applyOut, curves, emptyView, heldChange, opponentMix, OPPONENT_WINDOW, worldMix } from "../../src/typescript/src/ui/selfplayState.ts";
-import { DEFAULT_SELFPLAY, SELFPLAY_FORM, matchPreset, presetConfig, settingsOf } from "../../src/typescript/src/ui/selfplayForm.ts";
+import { DEFAULT_SELFPLAY, SELFPLAY_FORM, matchPreset, presetConfig, presetFor, settingsOf } from "../../src/typescript/src/ui/selfplayForm.ts";
 import type { RoundLog } from "../../src/typescript/src/sim/rl/selfplayCore.ts";
 import type { SelfPlayOut } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
 import { SELFPLAY_PRESETS } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
@@ -93,6 +93,17 @@ describe("the form", () => {
     expect(settingsOf({ ...DEFAULT_SELFPLAY, killReward: 0.36 }, ["predation"], null).killReward).toBe(0.36);
     expect(matchPreset({ ...DEFAULT_SELFPLAY, killReward: 0.36 })).toBe("recommended"); // the kill bonus is not part of a preset
     expect(presetConfig("gentle", { ...DEFAULT_SELFPLAY, killReward: 0.36 }).killReward).toBe(0.36);
+  });
+
+  it("an edited preset keeps its own long-run settings, not the first preset's", () => {
+    const edited = { ...presetConfig("gentle"), lr: 2e-3 };
+    expect(matchPreset(edited)).toBeNull();
+    const id = presetFor(edited, "gentle");
+    expect(id).toBe("gentle");
+    const want = settingsOf(presetConfig("gentle"), ["plains"], "gentle");
+    expect(settingsOf(edited, ["plains"], id)).toMatchObject({ lr: 2e-3, lrDecay: want.lrDecay, anchor: want.anchor, minibatch: want.minibatch, sampleCap: want.sampleCap });
+    expect(want.anchor).not.toBe(settingsOf(DEFAULT_SELFPLAY, ["plains"], "recommended").anchor);
+    expect(presetFor(presetConfig("gentle"), "recommended")).toBe("gentle");
   });
 
   it("sends the long-run settings of the Recommended preset, and notes a start already near the plateau", () => {

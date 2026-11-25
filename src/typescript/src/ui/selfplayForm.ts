@@ -33,6 +33,9 @@ const PRESET_KEYS = ["worlds", "lr", "epochs", "foodReward", "poisonCost"] as co
 export const matchPreset = (c: SelfPlayConfig): string | null =>
   SELFPLAY_PRESETS.find((p) => PRESET_KEYS.every((k) => Math.abs(c[k] - p.settings[k]!) <= 1e-9 * Math.max(1, Math.abs(p.settings[k]!))))?.id ?? null;
 
+// The preset behind the form: the one it matches, else the last one shown (an edited Gentle keeps Gentle's long-run settings), else null.
+export const presetFor = (c: SelfPlayConfig, last: string | null): string | null => matchPreset(c) ?? last;
+
 // The worker's settings for a form and the world types ticked (the preset's gamma and lambda stay as set there).
 export function settingsOf(c: SelfPlayConfig, regimes: readonly Regime[], preset: string | null): SelfPlaySettings {
   const p = SELFPLAY_PRESETS.find((x) => x.id === (preset ?? SELFPLAY_PRESETS[0]!.id))!.settings;
@@ -52,7 +55,7 @@ export const REGIME_TEXT: Record<Regime, { name: string; text: string }> = {
   explore: { name: "Explore (extra)", text: "A huge world with all the food in a few far-apart rich patches that never regrow." },
   predation: { name: "Predation (extra)", text: "A small arena where some bodies start weak and a kill pays 60 energy. Works best with a kill bonus." },
   hunt: { name: "Hunt (extra)", text: "Like Predation, but half the bodies are still, weak dummy prey and some are well-fed decoys. A kill pays 60 energy. Works best with a kill bonus." },
-  roam: { name: "Roam (extra)", text: "Small food clusters a ray length or two apart. Eat one empty, then leave and find the next one out of sight, again and again." },
+  roam: { name: "Roam (extra)", text: "Small food clusters about a ray length or two apart (closer for very long rays). Eat one empty, then leave and find the next one out of sight, again and again." },
   search: { name: "Search (extra)", text: "A big world where the bodies start together and nearly all the food lies in one to three patches out of sight. Slow, wide sweeps beat a straight run." },
 };
 export const DEFAULT_REGIMES: readonly Regime[] = REGIMES; // the eight ticked at first; the extra ones are opt-in
