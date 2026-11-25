@@ -4,7 +4,7 @@
 // Usage: node src/selfPlay.ts [--from founder:grazer | file:PATH | pool:N | design:ID] [--rounds 200] [--worlds 4] [--seed 1] [--regimes plains,famine,brawl]
 //        [--founders all|none|ID,ID] [--evolved FILE:REALM,FILE:REALM] [--evolved-per 2] [--single] [--crowd N] [--seconds S]
 //        [--gamma 0.9997] [--lambda 0.995] [--sample-cap 16384] [--return-norm] [--epochs 2] [--minibatch 256] [--lr 0.003] [--critic-lr 0.003] [--hidden 32]
-//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--kill-scope all|hunt] [--end-energy 0.5] [--end-bootstrap on|off] [--critic-time on|off] [--hunt-prey LO,HI] [--hunt-decoy LO,HI] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--log-std-min -1] [--eval-every 0 --eval-seeds 16 --eval-set founders|validation --best FILE] [--avg-every N --avg-keep K] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
+//        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--kill-scope all|hunt] [--end-energy 0.5] [--end-bootstrap on|off] [--critic-time on|off] [--hunt-prey LO,HI] [--hunt-decoy LO,HI] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--widen N] [--rays N --ray-spread S [--ray-length L]] [--log-std-min -1] [--eval-every 0 --eval-seeds 16 --eval-set founders|validation --best FILE] [--avg-every N --avg-keep K] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
 // --from as rlTrain (founder:ID is a name of public/live-founders.json). The league holds main (trained), the history snapshots and the --founders
 // (default all) and --evolved creatures as frozen members; --evolved reads the groups of a saveCreatures.ts output (the first --evolved-per of each realm).
 // --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
@@ -23,6 +23,9 @@
 // --log appends one JSON line per round: updates, samples, main life (mean seconds and share of the episode), food, poison, kills and poison per minute, regimes, opponents, forgetting, cycling.
 // --lr-decay N --lr-end F: the policy lr falls linearly from --lr to F x --lr over the first N main updates, then stays (0: constant).
 // --log-std-min X floors the policy log-std (default: Ppo's -1; unset keeps old states resumable).
+// --widen N grows every hidden layer of the start to N units without changing its outputs (sim/rl/widen.ts); --anchor then holds to the widened start.
+// --rays N --ray-spread S [--ray-length L] regrows the start's sight to N rays over S rad (sim/rl/sight.ts): the old rays keep their exact angles, the new ones start with zero weights (an error when the angles cannot be kept). A new --ray-length changes the function.
+// Both apply when a run starts, not on resume (the rebuilt start is the anchor target, saved weights replace it) and join the resume settings.
 // --anchor C decays the policy weights toward the start genome by lr x C per Adam step (L2-init, against weight growth and drift; 0: off).
 // --eval-every N plays the Founders envs (t11Bench part 2, with the mean action) on --eval-seeds seeds disjoint from t11Bench's every N main updates and at the start,
 // logs it as heldOut (a line with round 0 for the start) and with --best FILE writes the learner with the best held-out survival so far there. Its CPU counts in cpu.
@@ -42,6 +45,8 @@ import { BLANK_ENV, poolLearner } from "./sim/rl/env.ts";
 import type { Learner, Library } from "./sim/rl/env.ts";
 import { DESIGN_PANEL, designLearner } from "./sim/rl/designPanel.ts";
 import { checkLearner, serialiseLearner, withFounders } from "./sim/rl/library.ts";
+import { widenLearner } from "./sim/rl/widen.ts";
+import { growSight } from "./sim/rl/sight.ts";
 import { SURVIVAL_REWARD } from "./sim/rl/crowdRollout.ts";
 import { standings } from "./sim/rl/league.ts";
 import type { League } from "./sim/rl/league.ts";
@@ -72,9 +77,13 @@ export async function heldOutScore(l: Learner, seeds: number, threads: number, s
 }
 
 // The new options join the resume settings only when set, so states saved before they existed still resume.
-const OPTIONAL_DEFAULTS = { endBootstrap: true, criticTime: true, endEnergy: SURVIVAL_REWARD.endEnergy, huntPrey: undefined, huntDecoy: undefined, killScope: "all", killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, avgEvery: 0, avgKeep: 0, evalSet: "founders" } as const;
+const OPTIONAL_DEFAULTS = { widen: 0, rays: 0, raySpread: 0, rayLength: 0, endBootstrap: true, criticTime: true, endEnergy: SURVIVAL_REWARD.endEnergy, huntPrey: undefined, huntDecoy: undefined, killScope: "all", killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, avgEvery: 0, avgKeep: 0, evalSet: "founders" } as const;
 
 export interface SelfPlayOptions extends CoreOptions {
+  widen: number; // grow every hidden layer of the start to this many units, function-preservingly (0: as is)
+  rays: number; // regrow the start's sight to this many rays over raySpread rad, keeping the old angles (0: as is)
+  raySpread: number;
+  rayLength: number; // 0: keep the start's
   from: string;
   rounds: number;
   founders: string; // "all", "none" or ids
@@ -94,7 +103,7 @@ export interface SelfPlayOptions extends CoreOptions {
 }
 
 export const DEFAULT_OPTIONS: SelfPlayOptions = {
-  ...CORE_DEFAULTS, from: "founder:grazer", rounds: 200, founders: "all", evolved: "", evolvedPer: 2, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1, evalSet: "founders",
+  ...CORE_DEFAULTS, from: "founder:grazer", rounds: 200, founders: "all", evolved: "", evolvedPer: 2, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1, evalSet: "founders", widen: 0, rays: 0, raySpread: 0, rayLength: 0,
 };
 
 export interface SelfPlayResult {
@@ -121,6 +130,16 @@ export function startLearner(from: string, foundersFile: string, poolFile?: stri
   if (kind === "founder") return loadLearners(from, foundersFile)[0]!.learner;
   if (kind === "file") return loadLearners(arg!, foundersFile)[0]!.learner;
   return fail("--from must be founder:ID, file:PATH, pool:N or design:ID");
+}
+
+// The start learner, widened and with its sight grown when asked; deterministic in the options, so a resume rebuilds the same start.
+function grownStart(o: SelfPlayOptions): Learner {
+  const config = configFor(draw("plains", 1));
+  let start = startLearner(o.from, o.foundersFile, o.pool);
+  if (o.widen > 0) start = widenLearner(start, o.widen, config, o.seed);
+  if (o.rays > 0) start = growSight(start, o.rays, o.raySpread, config, o.rayLength > 0 ? o.rayLength : undefined);
+  else if (o.raySpread > 0 || o.rayLength > 0) fail("--ray-spread and --ray-length need --rays");
+  return start;
 }
 
 // Frozen league members from --founders and --evolved (ids founder:ID and evolved:REALM:k).
@@ -161,7 +180,7 @@ export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, given?: C
 }
 
 async function runRounds(o: SelfPlayOptions, pool: CrowdPool, off: CriticOffload | null): Promise<SelfPlayResult> {
-  const start = startLearner(o.from, o.foundersFile, o.pool);
+  const start = grownStart(o);
   const glen = (plan: Learner["plan"]): number => genomeLength(layerSizes(configFor(draw("plains", 1)), plan));
   const library = withFounders({}, parseFounders(JSON.parse(readFileSync(o.foundersFile, "utf8")))); // the check's founder rivals are the Live founders, as in t11Bench (an empty library plays random rivals)
   const hooks = {
@@ -253,7 +272,7 @@ function main(): Promise<void> {
       "end-bootstrap": { type: "string", default: "on" }, "critic-time": { type: "string", default: "on" }, "end-energy": { type: "string", default: String(SURVIVAL_REWARD.endEnergy) }, "kill-scope": { type: "string", default: "all" }, "hunt-prey": { type: "string" }, "hunt-decoy": { type: "string" },
       "return-norm": { type: "boolean", default: false }, "every-tick": { type: "string", default: "1" }, "food-reward": { type: "string", default: "0" }, "kill-reward": { type: "string", default: "0" }, "energy-shaping": { type: "string", default: "0" }, "energy-reward": { type: "string", default: "0" }, "poison-cost": { type: "string", default: String(SURVIVAL_REWARD.poisonCost) }, epochs: { type: "string", default: "2" }, minibatch: { type: "string", default: "256" }, lr: { type: "string", default: String(DEFAULT_OPTIONS.lr) },
       "critic-lr": { type: "string", default: String(DEFAULT_OPTIONS.criticLr) }, hidden: { type: "string", default: "32" }, entropy: { type: "string", default: "0" },
-      "lr-decay": { type: "string", default: "0" }, "lr-end": { type: "string", default: "1" }, anchor: { type: "string", default: "0" }, "log-std-min": { type: "string" }, "eval-every": { type: "string", default: "0" }, "eval-seeds": { type: "string", default: "16" }, "eval-set": { type: "string", default: "founders" }, best: { type: "string" },
+      "lr-decay": { type: "string", default: "0" }, "lr-end": { type: "string", default: "1" }, anchor: { type: "string", default: "0" }, widen: { type: "string", default: "0" }, rays: { type: "string", default: "0" }, "ray-spread": { type: "string", default: "0" }, "ray-length": { type: "string", default: "0" }, "log-std-min": { type: "string" }, "eval-every": { type: "string", default: "0" }, "eval-seeds": { type: "string", default: "16" }, "eval-set": { type: "string", default: "founders" }, best: { type: "string" },
       "avg-every": { type: "string", default: "0" }, "avg-keep": { type: "string", default: "0" }, "snapshot-every": { type: "string", default: "250" }, threads: { type: "string", default: "1" }, state: { type: "string" }, ckpt: { type: "string" }, "ckpt-dir": { type: "string" },
       chunk: { type: "string", default: "0" }, log: { type: "string" }, out: { type: "string" }, "founders-file": { type: "string" }, pool: { type: "string" },
     },
@@ -277,7 +296,7 @@ function main(): Promise<void> {
     huntPrey: range("hunt-prey", values["hunt-prey"]), huntDecoy: range("hunt-decoy", values["hunt-decoy"]),
     epochs: positiveInt("epochs", values.epochs), minibatch: positiveInt("minibatch", values.minibatch), lr: finiteNumber("lr", values.lr, Number.MIN_VALUE), criticLr: finiteNumber("critic-lr", values["critic-lr"], Number.MIN_VALUE),
     hidden: positiveInt("hidden", values.hidden), entropy: finiteNumber("entropy", values.entropy, 0),
-    lrDecay: positiveInt("lr-decay", values["lr-decay"], 0), lrEnd: finiteNumber("lr-end", values["lr-end"], Number.MIN_VALUE, 1), anchor: finiteNumber("anchor", values.anchor, 0), ...(values["log-std-min"] !== undefined ? { logStdMin: finiteNumber("log-std-min", values["log-std-min"], LOG_STD_RANGE[0], LOG_STD_RANGE[1]) } : {}),
+    lrDecay: positiveInt("lr-decay", values["lr-decay"], 0), lrEnd: finiteNumber("lr-end", values["lr-end"], Number.MIN_VALUE, 1), anchor: finiteNumber("anchor", values.anchor, 0), widen: positiveInt("widen", values.widen, 0), rays: positiveInt("rays", values.rays, 0), raySpread: finiteNumber("ray-spread", values["ray-spread"], 0), rayLength: finiteNumber("ray-length", values["ray-length"], 0), ...(values["log-std-min"] !== undefined ? { logStdMin: finiteNumber("log-std-min", values["log-std-min"], LOG_STD_RANGE[0], LOG_STD_RANGE[1]) } : {}),
     evalEvery: positiveInt("eval-every", values["eval-every"], 0), evalSeeds: positiveInt("eval-seeds", values["eval-seeds"]), evalSet: (EVAL_SETS as readonly string[]).includes(values["eval-set"]!) ? (values["eval-set"] as EvalSet) : fail(`--eval-set must be ${EVAL_SETS.join(" or ")}`), best: values.best, snapshotEvery: positiveInt("snapshot-every", values["snapshot-every"]), avgEvery: positiveInt("avg-every", values["avg-every"], 0), avgKeep: positiveInt("avg-keep", values["avg-keep"], 0),
     threads: positiveInt("threads", values.threads), state: values.state, ckpt: ckpt as number[], ckptDir: values["ckpt-dir"], chunk: finiteNumber("chunk", values.chunk, 0), log: values.log, pool: values.pool,
     ...(values["founders-file"] ? { foundersFile: values["founders-file"] } : {}),
