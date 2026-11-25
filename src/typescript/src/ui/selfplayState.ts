@@ -1,4 +1,5 @@
 import type { StoredLearner } from "../sim/rl/library.ts";
+import { foundersEnvs } from "../sim/rl/heldScore.ts";
 import type { HeldScore } from "../sim/rl/heldScore.ts";
 import type { LeagueRow, SelfPlayOut } from "../worker/selfPlayProtocol.ts";
 
@@ -124,4 +125,36 @@ export function heldChange(now: number, start: number): { text: string; dir: "up
 export function worldMix(regimes: Record<string, number>): { name: string; share: number }[] {
   const all = Object.values(regimes).reduce((a, b) => a + b, 0);
   return all ? Object.entries(regimes).map(([name, n]) => ({ name, share: n / all })).sort((a, b) => b.share - a.share) : [];
+}
+
+// ---- what the held-out check says
+
+export const SETTLE_CHECKS = 8; // the last checks that must bring no gain beyond noise for "settled"
+export const SETTLE_SE = 1.5; // a gain below this many standard errors is noise
+const FALLBACK_SE = 0.04; // a check without a standard error (one seed): about 12 seeds per env
+export const PATCH_ENVS = ["bloom-race", "six-realms"]; // the founders envs whose food sits in a patch, far from most starts
+export const PATCH_GAP = 0.06; // how far the patch envs' mean survival lies under the others' for the sight hint
+
+// True when the last SETTLE_CHECKS checks (start included) lifted the best survival by no more than SETTLE_SE standard errors over all checks before them.
+export function settled(v: Pick<SelfPlayView, "start" | "helds">): boolean {
+  const checks = [...(v.start ? [v.start] : []), ...v.helds.map((h) => h.score)];
+  if (checks.length < SETTLE_CHECKS + 2) return false; // needs a history to compare against
+  const recent = checks.slice(-SETTLE_CHECKS), before = checks.slice(0, -SETTLE_CHECKS);
+  const best = (xs: HeldScore[]): number => Math.max(...xs.map((x) => x.survival));
+  return best(recent) - best(before) <= SETTLE_SE * (recent[recent.length - 1]!.se ?? FALLBACK_SE);
+}
+
+// Survival per founders env, in the envs' order (empty for a score without the per-env part).
+export function envBars(s: HeldScore): { id: string; name: string; value: number }[] {
+  return s.byEnv ? foundersEnvs().filter((e) => s.byEnv![e.env.id] !== undefined).map((e) => ({ id: e.env.id, name: e.env.name, value: s.byEnv![e.env.id]! })) : [];
+}
+
+// Text when the patch envs are the weak ones: the creature starves where food lies far away, which longer sight addresses.
+export function sightHint(s: HeldScore): string | null {
+  const bars = envBars(s);
+  const of = (patch: boolean): number[] => bars.filter((b) => PATCH_ENVS.includes(b.id) === patch).map((b) => b.value);
+  const [p, o] = [of(true), of(false)];
+  if (p.length < PATCH_ENVS.length || !o.length) return null;
+  const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
+  return mean(o) - mean(p) >= PATCH_GAP ? "Bloom race and Six Realms are the weak worlds, where food lies in a patch far from most starts. A creature with longer sight (more or longer rays in Design) often does better there." : null;
 }

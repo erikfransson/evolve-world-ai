@@ -18,12 +18,28 @@ export interface HeldScore {
   survival: number; // share of the episode lived, mean over envs and seeds
   foodPerMin: number;
   poisonPerMin: number;
+  se?: number; // standard error of survival over the check's seeds (each seed's value is the mean over envs)
+  byEnv?: Record<string, number>; // survival per env id
 }
 
 const pick = (m: Record<Metric, number>): HeldScore => ({ survival: m.survival, foodPerMin: m.foodPerMin, poisonPerMin: m.poisonPerMin });
 
-// The founders envs as one scope: the mean over the envs.
-export const foundersScores = (g: GenomeResult, envs: BatteryEnv[]): HeldScore => pick(summarise(g, Object.fromEntries(envs.map((e) => [e.env.id, e.group]))).all);
+// Standard error of the mean over seeds of the per-seed mean over envs.
+function survivalSe(g: GenomeResult, ids: readonly string[]): number {
+  const n = g.envs[ids[0]!]?.survival.length ?? 0;
+  if (n < 2) return NaN;
+  const perSeed = Array.from({ length: n }, (_, s) => ids.reduce((a, id) => a + g.envs[id]!.survival[s]!, 0) / ids.length);
+  const m = perSeed.reduce((a, b) => a + b, 0) / n;
+  return Math.sqrt(perSeed.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1) / n);
+}
+
+// The founders envs as one scope: the mean over the envs, with the standard error of survival and survival per env (display only).
+export function foundersScores(g: GenomeResult, envs: BatteryEnv[]): HeldScore {
+  const s = summarise(g, Object.fromEntries(envs.map((e) => [e.env.id, e.group])));
+  const ids = envs.map((e) => e.env.id);
+  const se = survivalSe(g, ids);
+  return { ...pick(s.all), ...(Number.isFinite(se) ? { se } : {}), byEnv: Object.fromEntries(ids.map((id) => [id, s.byEnv[id]!.survival])) };
+}
 
 export type EvalSet = "founders" | "validation"; // the Founders envs, or the generated family of validationEnvs.ts (on its own seed block)
 export const EVAL_SETS: readonly EvalSet[] = ["founders", "validation"];

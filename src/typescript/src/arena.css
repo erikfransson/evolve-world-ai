@@ -322,6 +322,15 @@ fieldset.tab-off { display: none; }
 .sp-bar-row .val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 .sp-bar-row .bar { height: 0.45rem; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
 .sp-bar-row .bar i { display: block; height: 100%; border-radius: 999px; background: #7dd3fc; }
+.sp-env-bars .sp-bar-row { grid-template-columns: 8.5rem minmax(0, 1fr) 2.6rem; }
+.sp-env-bars .sp-bar-row .bar i { background: var(--accent); }
+.sp-env-bars .sp-bar-row.weak .bar i { background: #e0a23c; }
+.sp-held { margin-top: 0.6rem; }
+.sp-held[hidden], .sp-settled[hidden], .sp-hint[hidden] { display: none; }
+.sp-settled, .sp-hint { margin: 0 0 0.5rem; padding: 0.45rem 0.7rem; border-radius: 8px; font-size: 0.82rem; line-height: 1.35; background: var(--card-hi); border: 1px solid var(--border); }
+.sp-settled { border-left: 3px solid var(--accent); color: var(--text); font-weight: 600; }
+.sp-hint { border-left: 3px solid #e0a23c; color: var(--muted); }
+.headline-value .se { margin-left: 0.5rem; font-size: 1.1rem; font-weight: 600; color: var(--muted); text-shadow: none; }
 #spStandings td:nth-child(2), #spStandings th:nth-child(2) { text-align: left; color: var(--muted); }
 @media (max-width: 900px) {
   .sp-charts, .sp-league-body { grid-template-columns: minmax(0, 1fr); }
