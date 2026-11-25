@@ -1,5 +1,6 @@
 import { fastTanh } from "../brain.ts";
 import { MlpKernel } from "./mlpKernel.ts";
+import type { MlpExports } from "./mlpKernel.ts";
 
 // Batched forward and backward of an MLP in the brain's genome layout, for the PPO update (WP11).
 // Every sum adds in the same order as Mlp.forward and Mlp.backward (inputs in index order, gradient entries in sample order, delta sums in row order),
@@ -538,5 +539,104 @@ export class MlpBatch {
       }
     }
     for (let k = 0; k < m * nIn; k++) back[k] *= 1 - x[k]! * x[k]!; // tanh'
+  }
+}
+
+// Forward of fixed weights (a rollout's policy or critic) on up to cap inputs per run, in the WebAssembly kernel: the weights are packed once,
+// and each run pushes the added rows through layer 0 (sparse) and the dense layers. Same numbers as Mlp.forward on each row (the kernel's sums
+// are the JS ones). create gives null without the kernel; the caller keeps Mlp then.
+export class MlpForward {
+  readonly out: Float64Array; // row r's outputs at r * outStride after a run (the first `used` of them)
+  readonly outStride: number;
+  private readonly sizes: readonly number[];
+  private readonly x: MlpExports;
+  private readonly idx: Uint16Array;
+  private readonly vals: Float32Array;
+  private readonly to: Int32Array; // row r's nonzeros are idx[r * nIn ... to[r]); from holds the row starts
+  private readonly p: { idx: number; vals: number; from: number; to: number; w0: number; b0: number; wT: number[]; bT: number[]; acts: number[] };
+  private readonly used: number;
+  private readonly cap: number;
+  private m = 0;
+
+  private constructor(k: MlpKernel, sizes: readonly number[], used: number, params: Float32Array | Float64Array, cap: number) {
+    this.sizes = sizes.slice();
+    this.used = used;
+    this.cap = cap;
+    const L = sizes.length - 1;
+    const nIn = sizes[0]!;
+    const count = (l: number): number => (l + 1 < L ? sizes[l + 1]! : used);
+    const padded = (l: number): number => (count(l) + 1) & ~1;
+    const p = {
+      idx: k.alloc(2 * cap * nIn), vals: k.alloc(4 * cap * nIn), from: k.alloc(4 * cap), to: k.alloc(4 * cap), w0: k.alloc(8 * nIn * sizes[1]!), b0: k.alloc(8 * sizes[1]!),
+      wT: sizes.map((n, l) => (l > 0 && l < L ? k.alloc(8 * n * padded(l)) : 0)), bT: sizes.map((_, l) => (l > 0 && l < L ? k.alloc(8 * padded(l)) : 0)),
+      acts: sizes.map((n, l) => (l > 0 ? k.alloc(8 * cap * n) : 0)),
+    };
+    const b = k.buffer; // no alloc after this point, so the views stay attached
+    this.x = k.x;
+    this.p = p;
+    this.idx = new Uint16Array(b, p.idx, cap * nIn);
+    this.vals = new Float32Array(b, p.vals, cap * nIn);
+    this.to = new Int32Array(b, p.to, cap);
+    const from = new Int32Array(b, p.from, cap);
+    for (let r = 0; r < cap; r++) from[r] = r * nIn;
+    this.out = new Float64Array(b, p.acts[L]!, cap * sizes[L]!);
+    this.outStride = sizes[L]!;
+    const w0 = new Float64Array(b, p.w0, nIn * sizes[1]!);
+    const b0 = new Float64Array(b, p.b0, sizes[1]!);
+    for (let j = 0; j < count(0); j++) {
+      b0[j] = params[nIn * sizes[1]! + j]!;
+      for (let i = 0; i < nIn; i++) w0[i * sizes[1]! + j] = params[j * nIn + i]!;
+    }
+    let at = nIn * sizes[1]! + sizes[1]!;
+    for (let l = 1; l < L; l++) {
+      const n = sizes[l]!;
+      const cp = padded(l);
+      const wT = new Float64Array(b, p.wT[l]!, n * cp);
+      const bT = new Float64Array(b, p.bT[l]!, cp);
+      const bias = at + n * sizes[l + 1]!;
+      for (let j = 0; j < count(l); j++) {
+        bT[j] = params[bias + j]!;
+        for (let i = 0; i < n; i++) wT[i * cp + j] = params[at + j * n + i]!;
+      }
+      at = bias + sizes[l + 1]!;
+    }
+  }
+
+  static create(sizes: readonly number[], used: number, params: Float32Array | Float64Array, cap: number): MlpForward | null {
+    const k = MlpKernel.create();
+    if (!k) return null;
+    try {
+      return new MlpForward(k, sizes, used, params, cap);
+    } catch {
+      return null; // out of kernel memory: the caller's JS forward (same numbers)
+    }
+  }
+
+  // Queues input[offset ... offset + sizes[0]) (its nonzeros, as Mlp.forward's layer 0 reads them) as the next row and returns the row.
+  add(input: Float32Array, offset: number): number {
+    const r = this.m;
+    if (r >= this.cap) throw new RangeError("MlpForward is full");
+    this.m = r + 1;
+    const { idx, vals } = this;
+    const nIn = this.sizes[0]!;
+    let e = r * nIn;
+    for (let i = 0; i < nIn; i++) {
+      const v = input[offset + i]!;
+      if (v !== 0) {
+        idx[e] = i;
+        vals[e++] = v;
+      }
+    }
+    this.to[r] = e;
+    return r;
+  }
+
+  // The forward of every row added since the last run; outputs in out.
+  run(): void {
+    const { sizes, x, p, m } = this;
+    const L = sizes.length - 1;
+    x.first(sizes[1]!, L > 1 ? sizes[1]! : this.used, L > 1 ? 1 : 0, p.w0, p.b0, p.idx, p.vals, p.from, p.to, p.acts[1]!, m);
+    for (let l = 1; l < L; l++) x.dense(sizes[l]!, sizes[l + 1]!, l + 1 < L ? sizes[l + 1]! : this.used, l + 1 < L ? 1 : 0, p.wT[l]!, p.bT[l]!, p.acts[l]!, p.acts[l + 1]!, m);
+    this.m = 0;
   }
 }

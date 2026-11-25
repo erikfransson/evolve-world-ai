@@ -4,6 +4,7 @@ import { Ecosystem } from "../ecosystem.ts";
 import type { CastMember, EcoCreature, ItemSpot } from "../ecosystem.ts";
 import { createRng } from "../rng.ts";
 import { SenseKernels } from "../wasm/senseKernels.ts";
+import { MlpForward } from "./mlpBatch.ts";
 import { Mlp, checkActions, computeGae } from "./ppo.ts";
 import type { Rollout } from "./ppo.ts";
 
@@ -159,6 +160,11 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     }
   }
   const critics = task.policies.map((p, i) => (strides[i] ? new Mlp([strides[i]!, p.criticHidden, 1]) : null));
+  // The kernel twins of nets and critics (null: the JS forward): a tick's inputs of one policy go through it in one run, a body's samples' values at the end.
+  const perPolicy = task.policies.map((_, i) => bodies.filter((b) => b.policy === i).length);
+  const fwds = nets.map((net, i) => (net ? MlpForward.create(net.sizes, actions[i]!, task.policies[i]!.theta, perPolicy[i]!) : null));
+  const criticFwds = critics.map((net, i) => (net && fwds[i] ? MlpForward.create(net.sizes, 1, task.policies[i]!.critic, cap) : null));
+  const rows = new Int32Array(bodies.length); // body k's row in its policy's run on this tick
   const stds = task.policies.map((p) => Float64Array.from(p.logStd, Math.exp));
   const rng = createRng(task.noiseSeed);
   const everyTick = task.everyTick === true;
@@ -219,25 +225,46 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     eco.sensePhase();
     const sample = t % repeat === 0;
     const f32 = viaKernels ? kernels!.f32 : undefined; // fetched once per tick (growth replaces it)
-    for (const b of bodies) {
+    for (let k = 0; k < bodies.length; k++) {
+      const b = bodies[k]!;
+      const fwd = fwds[b.policy];
+      if (!b.alive || !fwd) continue;
+      if (sample) {
+        const at = b.n * strides[b.policy]!;
+        readInput(b, b.obs, at);
+        rows[k] = fwd.add(b.obs, at);
+      } else if (everyTick) {
+        readInput(b, tmpIn!, 0);
+        rows[k] = fwd.add(tmpIn!, 0);
+      }
+    }
+    if (sample || everyTick) for (const fwd of fwds) fwd?.run();
+    for (let k = 0; k < bodies.length; k++) {
+      const b = bodies[k]!;
       if (!b.alive) continue;
       const held = b.held;
       const A = held.length;
+      const fwd = fwds[b.policy];
       let u: Float64Array | null = null; // the brain's mean on this tick's input (every-tick mode and sample ticks)
+      let u0 = 0; // where u starts
+      if (fwd && (sample || everyTick)) {
+        u = fwd.out;
+        u0 = rows[k]! * fwd.outStride;
+      }
       if (sample) {
         // As playRollout's holdAction (the brain's mean plus std x eps, held for `repeat` ticks) or with everyTick its holdNoise (only std x eps held).
         const stride = strides[b.policy]!;
         const at = b.n * stride;
-        readInput(b, b.obs, at);
+        if (!fwd) readInput(b, b.obs, at);
         b.obs[at + stride - 1] = 1 - t / ticks;
-        u = nets[b.policy]!.forward(task.policies[b.policy]!.theta, b.obs, at);
+        if (!fwd) u = nets[b.policy]!.forward(task.policies[b.policy]!.theta, b.obs, at);
         const std = stds[b.policy]!;
         const logStd = task.policies[b.policy]!.logStd;
         let lp = 0;
         for (let a = 0; a < A; a++) {
           const eps = rng.normal();
           lp += -0.5 * eps * eps - logStd[a]! - 0.5 * LOG_2PI;
-          const x = u[a]! + std[a]! * eps;
+          const x = u![u0 + a]! + std[a]! * eps;
           held[a] = everyTick ? std[a]! * eps : x;
           b.z[b.n * A + a] = x;
         }
@@ -251,7 +278,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const out = c.outputArray(f32);
       const o0 = viaKernels ? kernels!.outputAt(c) : 0;
       // Outputs after turn and thrust are the memory targets the engine's memory update reads (sampled with memoryActions).
-      if (everyTick) for (let a = 0; a < A; a++) out[o0 + a] = Math.tanh(u![a]! + held[a]!);
+      if (everyTick) for (let a = 0; a < A; a++) out[o0 + a] = Math.tanh(u![u0 + a]! + held[a]!);
       else for (let a = 0; a < A; a++) out[o0 + a] = Math.tanh(held[a]!);
     }
     eco.finishTick();
@@ -317,7 +344,12 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     const criticNet = critics[b.policy]!;
     const critic = task.policies[b.policy]!.critic;
     const values = new Float64Array(n);
-    for (let k = 0; k < n; k++) values[k] = criticNet.forward(critic, b.obs, k * stride)[0]!;
+    const cf = criticFwds[b.policy];
+    if (cf) {
+      for (let k = 0; k < n; k++) cf.add(b.obs, k * stride);
+      cf.run();
+      for (let k = 0; k < n; k++) values[k] = cf.out[k]!;
+    } else for (let k = 0; k < n; k++) values[k] = criticNet.forward(critic, b.obs, k * stride)[0]!;
     const { adv, ret } = computeGae(b.rewards, values, n, g, task.lambda, boots[b.id]!);
     let sum = 0;
     for (let k = 0; k < n; k++) sum += b.rewards[k]!;
