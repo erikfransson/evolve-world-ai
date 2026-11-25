@@ -14,7 +14,7 @@ import { SELFPLAY_PRESETS, HELD_SEEDS_DEFAULT } from "../worker/selfPlayProtocol
 import type { SelfPlayIn, SelfPlayOut } from "../worker/selfPlayProtocol.ts";
 import { DEFAULT_REGIMES, DEFAULT_SELFPLAY, DEFAULT_START_FOUNDER, PREDATION_KILL, REGIME_TEXT, SELFPLAY_FORM, matchPreset, presetConfig, presetFor, settingsOf } from "./selfplayForm.ts";
 import { Chart } from "./selfplayChart.ts";
-import { applyOut, curves, emptyView, heldChange, opponentMix, worldMix } from "./selfplayState.ts";
+import { PATCH_ENVS, applyOut, curves, emptyView, envBars, heldChange, opponentMix, settled, sightHint, worldMix } from "./selfplayState.ts";
 import type { SelfPlayStatus, SelfPlayView } from "./selfplayState.ts";
 import { ARENA_KIND, bestFounder, kindRejection, planSummary } from "./arenaPick.ts";
 import { addFavourite, loadFavourites, removeFavourite } from "./arenaStore.ts";
@@ -286,6 +286,9 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
       const c = heldChange(latestHeld, v.start.survival);
       held.append(Object.assign(document.createElement("span"), { className: `delta ${c.dir}`, textContent: c.text }));
     }
+    const latest = v.helds[v.helds.length - 1]?.score ?? v.start;
+    if (latest?.se !== undefined) held.append(Object.assign(document.createElement("span"), { className: "se", textContent: `± ${latest.se.toFixed(3)}`, title: "Standard error over the check's seeds" }));
+    renderHeldDetail(v, latest);
     $("spStartHeld").textContent = fixed3(v.start?.survival);
     $("spBestHeld").textContent = fixed3(v.best?.score.survival);
     $("spBestAt").textContent = v.best ? ` (round ${v.best.round})` : "";
@@ -304,6 +307,31 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     $<HTMLButtonElement>("spSaveFile").disabled = !canSave;
     $<HTMLButtonElement>("spSaveBrowser").disabled = !canSave;
     syncButtons();
+  }
+
+  function renderHeldDetail(v: SelfPlayView, latest: SelfPlayView["start"]): void {
+    const rows = latest ? envBars(latest) : [];
+    const done = settled(v), hint = latest ? sightHint(latest) : null;
+    $("spHeldDetail").hidden = !rows.length && !done;
+    const note = $("spSettled");
+    note.hidden = !done;
+    note.textContent = done ? "Training has settled: further rounds are unlikely to improve this creature. Save it and stop, or try other settings." : "";
+    $("spSight").hidden = !hint;
+    $("spSight").textContent = hint ?? "";
+    const host = $("spEnvBars");
+    host.replaceChildren(
+      ...rows.map((r) => {
+        const row = document.createElement("div");
+        row.className = `sp-bar-row${hint && PATCH_ENVS.includes(r.id) ? " weak" : ""}`;
+        const bar = document.createElement("span");
+        bar.className = "bar";
+        const fill = document.createElement("i");
+        fill.style.width = `${Math.round(Math.min(1, Math.max(0, r.value)) * 100)}%`;
+        bar.append(fill);
+        row.append(Object.assign(document.createElement("span"), { className: "name", textContent: r.name, title: r.name }), bar, Object.assign(document.createElement("span"), { className: "val", textContent: r.value.toFixed(2) }));
+        return row;
+      }),
+    );
   }
 
   const bars = (host: HTMLElement, rows: { name: string; share: number }[]): void => {

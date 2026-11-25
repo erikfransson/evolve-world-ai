@@ -1,5 +1,6 @@
-import { applyOut, curves, emptyView, heldChange, opponentMix, OPPONENT_WINDOW, worldMix } from "../../src/typescript/src/ui/selfplayState.ts";
+import { applyOut, curves, emptyView, envBars, heldChange, opponentMix, OPPONENT_WINDOW, SETTLE_CHECKS, settled, sightHint, worldMix } from "../../src/typescript/src/ui/selfplayState.ts";
 import { DEFAULT_SELFPLAY, SELFPLAY_FORM, matchPreset, presetConfig, presetFor, settingsOf } from "../../src/typescript/src/ui/selfplayForm.ts";
+import { foundersEnvs, foundersScores } from "../../src/typescript/src/sim/rl/heldScore.ts";
 import type { RoundLog } from "../../src/typescript/src/sim/rl/selfplayCore.ts";
 import type { SelfPlayOut } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
 import { SELFPLAY_PRESETS } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
@@ -117,5 +118,46 @@ describe("the form", () => {
     expect(ids.every((id) => id.startsWith("sp"))).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
     expect(SELFPLAY_PRESETS.map((p) => p.id)).toEqual(["recommended", "gentle"]);
+  });
+});
+
+describe("the held-out check's reading", () => {
+  const byEnv = (b: number, c: number, l: number, s: number) => ({ "bloom-race": b, "crags-brawl": c, blight: l, "six-realms": s });
+  const sc = (survival: number, se = 0.03, env = byEnv(0.7, 0.7, 0.7, 0.7)) => ({ ...score(survival), se, byEnv: env });
+  const run = (start: number, ...later: number[]) => ({ start: sc(start), helds: later.map((s, i) => ({ round: (i + 1) * 10, score: sc(s) })) });
+
+  it("lists survival per founders env in the envs' order, empty without the per-env part", () => {
+    expect(envBars(sc(0.7, 0.03, byEnv(0.1, 0.2, 0.3, 0.4))).map((b) => [b.id, b.value])).toEqual([["bloom-race", 0.1], ["crags-brawl", 0.2], ["blight", 0.3], ["six-realms", 0.4]]);
+    expect(envBars(sc(0.7)).every((b) => b.name.length > 0)).toBe(true);
+    expect(envBars(score(0.7))).toEqual([]);
+  });
+
+  it("is settled only after a history, when the last checks gained no more than noise", () => {
+    const flat = Array(SETTLE_CHECKS + 1).fill(0.7);
+    expect(settled(run(0.7, ...flat))).toBe(true);
+    expect(settled(run(0.7, ...flat.slice(2)))).toBe(false); // too few checks to compare
+    expect(settled(run(0.5, 0.6, 0.7, ...Array(SETTLE_CHECKS - 2).fill(0.7)))).toBe(false); // the last checks still gained over the start
+    expect(settled(run(0.6, 0.6, ...Array(SETTLE_CHECKS).fill(0.8)))).toBe(false); // a clear gain in the last window
+    expect(settled(run(0.6, 0.8, 0.8, ...Array(SETTLE_CHECKS).fill(0.79)))).toBe(true); // the best came earlier
+    expect(settled(run(0.7, ...Array(SETTLE_CHECKS).fill(0.7), 0.7 + 0.03))).toBe(true); // +1 SE is noise
+    expect(settled(run(0.7, ...Array(SETTLE_CHECKS).fill(0.7), 0.7 + 0.08))).toBe(false); // +2.7 SE is not
+    expect(settled({ start: null, helds: [] })).toBe(false);
+  });
+
+  it("hints at longer sight only when the patch envs lag the others", () => {
+    expect(sightHint(sc(0.6, 0.03, byEnv(0.4, 0.8, 0.8, 0.5)))).toMatch(/longer sight/);
+    expect(sightHint(sc(0.6, 0.03, byEnv(0.8, 0.5, 0.5, 0.8)))).toBeNull(); // the others are the weak ones
+    expect(sightHint(sc(0.6, 0.03, byEnv(0.7, 0.72, 0.7, 0.68)))).toBeNull(); // no gap
+    expect(sightHint(score(0.6))).toBeNull();
+  });
+
+  it("foundersScores adds the standard error over seeds and survival per env", () => {
+    const envs = foundersEnvs();
+    const per = (v: number[]) => ({ survival: v, foodPerMin: v, poisonPerMin: v }) as never;
+    const g = { name: "0", source: "", envs: Object.fromEntries(envs.map((e, i) => [e.env.id, per(i === 0 ? [0.2, 0.4, 0.6, 0.8] : [0.5, 0.5, 0.5, 0.5])])) };
+    const r = foundersScores(g, envs);
+    expect(r.byEnv![envs[0]!.env.id]).toBeCloseTo(0.5);
+    expect(r.se).toBeCloseTo(Math.sqrt(0.0125 / 3) / 2, 6); // per-seed means 0.425 .. 0.575, sd 0.0645, over 4 seeds
+    expect(foundersScores({ ...g, envs: Object.fromEntries(envs.map((e) => [e.env.id, per([0.5])])) }, envs).se).toBeUndefined(); // one seed has no spread
   });
 });

@@ -281,6 +281,12 @@
             </dl>
           </header>
           <span class="fit-foot graph-keys"><span class="key held">held-out check</span><span class="key train">training rounds</span><span class="key faint">bold: trend, faint: raw values, dashed: the start</span></span>
+          <div id="spHeldDetail" class="sp-held" hidden>
+            <p id="spSettled" class="sp-settled" role="status" hidden></p>
+            <p id="spSight" class="sp-hint" hidden></p>
+            <h3 class="sp-sub">Survival by founder world, latest check</h3>
+            <div id="spEnvBars" class="sp-bars sp-env-bars"></div>
+          </div>
           <div class="sp-charts">
             <figure class="sp-chart"><figcaption>Life share<span class="tip" tabindex="0" role="img" aria-label="Share of the episode lived. Training: the main creature in the self-play worlds. Held-out: alone in the founder environments." data-tip="Share of the episode lived. Training: the main creature in the self-play worlds. Held-out: alone in the founder environments.">ⓘ</span></figcaption><canvas id="spChartShare" aria-label="Life share over rounds, training and held-out"></canvas></figure>
             <figure class="sp-chart"><figcaption>Food per minute</figcaption><canvas id="spChartFood" aria-label="Food bites per minute alive over rounds, training and held-out"></canvas></figure>
