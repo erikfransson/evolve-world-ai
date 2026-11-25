@@ -282,12 +282,13 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     const latestHeld = v.helds[v.helds.length - 1]?.score.survival ?? v.start?.survival ?? null;
     const held = $("spHeld");
     held.textContent = fixed3(latestHeld);
-    if (latestHeld !== null && v.start) {
-      const c = heldChange(latestHeld, v.start.survival);
-      held.append(Object.assign(document.createElement("span"), { className: `delta ${c.dir}`, textContent: c.text }));
-    }
     const latest = v.helds[v.helds.length - 1]?.score ?? v.start;
     if (latest?.se !== undefined) held.append(Object.assign(document.createElement("span"), { className: "se", textContent: `± ${latest.se.toFixed(3)}`, title: "Standard error over the check's seeds" }));
+    if (latestHeld !== null && v.start && v.helds.length) { // no change to show before the first check after the start
+      const d = latestHeld - v.start.survival;
+      const c = heldChange(latestHeld, v.start.survival);
+      held.append(Object.assign(document.createElement("span"), { className: `delta ${c.dir}`, textContent: `${d < 0 ? "−" : "+"}${Math.abs(d).toFixed(3)}`, title: "Change against the starting creature" }));
+    }
     renderHeldDetail(v, latest);
     $("spStartHeld").textContent = fixed3(v.start?.survival);
     $("spBestHeld").textContent = fixed3(v.best?.score.survival);
