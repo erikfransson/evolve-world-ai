@@ -139,6 +139,7 @@ else if (!isMainThread && (workerData as { t11Keep?: true } | null)?.t11Keep) pa
 
 // Workers kept between calls (a held-out check every few updates would else pay the spawn and module load each time); ref'd only while a job runs.
 const kept: Worker[] = [];
+let keptBusy = false; // the kept workers' message listeners are per call, so two calls at once would mix their rows
 function keptWorkers(n: number): Worker[] {
   while (kept.length < n) {
     const w = new Worker(new URL(import.meta.url), { workerData: { t11Keep: true } });
@@ -151,7 +152,7 @@ const runKept = (worker: Worker, job: Job): Promise<Row[]> =>
   new Promise<Row[]>((ok, bad) => {
     const off = (): void => { worker.off("message", done); worker.off("error", fail); worker.unref(); };
     const done = (rows: Row[]): void => { off(); ok(rows); };
-    const fail = (e: unknown): void => { off(); kept.splice(kept.indexOf(worker), 1); void worker.terminate(); bad(e); }; // a failed worker is replaced on the next call
+    const fail = (e: unknown): void => { off(); const at = kept.indexOf(worker); if (at >= 0) kept.splice(at, 1); void worker.terminate(); bad(e); }; // a failed worker is replaced on the next call
     worker.on("message", done);
     worker.on("error", fail);
     worker.ref();
@@ -168,13 +169,20 @@ export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: 
   const rows = new Array<Row>(tasks.length);
   if (threads <= 1) runTasks({ ...base, tasks }).forEach((r, i) => (rows[i] = r));
   else {
-    const workers = keptWorkers(threads);
-    const parts = await Promise.all(
-      workers.map((worker, w) => {
-        const mine = tasks.map((_, i) => i).filter((i) => i % threads === w);
-        return runKept(worker, { ...base, tasks: mine.map((i) => tasks[i]!) }).then((out) => ({ mine, out }));
-      }),
-    );
+    if (keptBusy) throw new Error("scoreEnvs with several threads cannot run twice at once");
+    keptBusy = true;
+    let parts: { mine: number[]; out: Row[] }[];
+    try {
+      const workers = keptWorkers(threads);
+      parts = await Promise.all(
+        workers.map((worker, w) => {
+          const mine = tasks.map((_, i) => i).filter((i) => i % threads === w);
+          return runKept(worker, { ...base, tasks: mine.map((i) => tasks[i]!) }).then((out) => ({ mine, out }));
+        }),
+      );
+    } finally {
+      keptBusy = false;
+    }
     for (const { mine, out } of parts) mine.forEach((i, k) => (rows[i] = out[k]!));
   }
   return learners.map((_, g) => ({
