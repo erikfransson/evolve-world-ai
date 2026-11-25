@@ -957,8 +957,13 @@ export class Ppo {
       this.batchCrit = new MlpBatch(this.criticNet.sizes, 1, cap);
       sparse = new SparseRows(b.obs, b.n, b.stride);
     }
-    const off = sparse ? this.offload : null;
-    if (off) off.begin({ sizes: [...this.criticNet.sizes], stride: b.stride, n: b.n, cap: Math.min(b.n, o.minibatch), useNorm: norm, mu, sdR, lr: this.criticAdam.lr, obs: b.obs, ret: b.ret, params: cp, adam: this.criticAdam.save() });
+    let off = sparse ? this.offload : null;
+    if (off) try {
+      off.begin({ sizes: [...this.criticNet.sizes], stride: b.stride, n: b.n, cap: Math.min(b.n, o.minibatch), useNorm: norm, mu, sdR, lr: this.criticAdam.lr, obs: b.obs, ret: b.ret, params: cp, adam: this.criticAdam.save() });
+    } catch (e) {
+      console.warn("critic helper unavailable, updating on one thread:", (e as Error).message); // the one-thread update gives the same weights
+      off = null;
+    }
     let pend = false; // the helper holds a stepped-to-be critic gradient
     let stepped = false;
     for (let epoch = 0; epoch < o.epochs && !stop; epoch++) {

@@ -24,12 +24,20 @@ export class SparseRows {
     for (let k = 0; k < n * stride; k++) if (obs[k] !== 0) count++;
     this.n = n;
     this.count = count;
-    const kernel = (this.kernel = MlpKernel.create());
+    let kernel = MlpKernel.create();
     let vals: Float32Array | null = null;
     if (kernel) {
-      this.pOffs = kernel.alloc(4 * (n + 1));
-      this.pIdx = kernel.alloc(2 * count);
-      this.pVals = kernel.alloc(4 * count);
+      try {
+        this.pOffs = kernel.alloc(4 * (n + 1));
+        this.pIdx = kernel.alloc(2 * count);
+        this.pVals = kernel.alloc(4 * count);
+      } catch (e) {
+        if (!(e instanceof RangeError)) throw e;
+        kernel = null; // the memory is out of reach: this update runs the JS loops
+      }
+    }
+    this.kernel = kernel;
+    if (kernel) {
       this.offsV = new Int32Array(kernel.buffer, this.pOffs, n + 1);
       this.idxV = new Uint16Array(kernel.buffer, this.pIdx, count);
       vals = new Float32Array(kernel.buffer, this.pVals, count);
@@ -77,6 +85,7 @@ export class MlpBatch {
   // With the SparseRows' WebAssembly kernel the buffers above are views of its memory (the byte offsets in p), as are w0 and b0 (layer 0 weights transposed, biases),
   // gb (layer 0 bias gradient) and per dense layer l: wT[l], bT[l] (weights transposed, outputs padded to even, and biases), W[l] (weights) and G[l] (weight and bias gradient).
   private kernel: MlpKernel | null = null;
+  private noKernel = false;
   private p = { acts: [] as number[], deltas: [] as number[], from: 0, to: 0, wt: 0, w0: 0, b0: 0, gb: 0, wT: [] as number[], bT: [] as number[], W: [] as number[], G: [] as number[] };
   private buf: ArrayBuffer | null = null; // the memory buffer the views are of
   private w0 = new Float64Array(0);
@@ -109,22 +118,31 @@ export class MlpBatch {
 
   // Moves the buffers into sp's kernel memory (or back to the JS ones) when sp has another kernel than the last forward's.
   private bind(sp: SparseRows): void {
-    const k = sp.kernel;
+    let k = sp.kernel;
+    if (this.noKernel) k = null;
     if (k !== this.kernel) {
       this.kernel = k;
       this.buf = null;
       const { sizes, cap } = this;
       if (k) {
-        const nIn = sizes[0]!;
-        const nOut = sizes[1]!;
-        const dense = (bytes: (l: number) => number): number[] => sizes.map((_, l) => (l === 0 || l + 1 >= sizes.length ? 0 : k.alloc(bytes(l))));
-        this.p = {
-          acts: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
-          deltas: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
-          from: k.alloc(4 * cap), to: k.alloc(4 * cap), wt: k.alloc(8 * nIn * nOut), w0: k.alloc(8 * nIn * nOut), b0: k.alloc(8 * nOut), gb: k.alloc(8 * nOut),
-          wT: dense((l) => 8 * sizes[l]! * this.padded(l)), bT: dense((l) => 8 * this.padded(l)),
-          W: dense((l) => 8 * sizes[l]! * sizes[l + 1]!), G: dense((l) => 8 * (sizes[l]! + 1) * sizes[l + 1]!),
-        };
+        try {
+          const nIn = sizes[0]!;
+          const nOut = sizes[1]!;
+          const dense = (bytes: (l: number) => number): number[] => sizes.map((_, l) => (l === 0 || l + 1 >= sizes.length ? 0 : k.alloc(bytes(l))));
+          this.p = {
+            acts: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
+            deltas: sizes.map((n, l) => (l === 0 ? 0 : k.alloc(8 * cap * n))),
+            from: k.alloc(4 * cap), to: k.alloc(4 * cap), wt: k.alloc(8 * nIn * nOut), w0: k.alloc(8 * nIn * nOut), b0: k.alloc(8 * nOut), gb: k.alloc(8 * nOut),
+            wT: dense((l) => 8 * sizes[l]! * this.padded(l)), bT: dense((l) => 8 * this.padded(l)),
+            W: dense((l) => 8 * sizes[l]! * sizes[l + 1]!), G: dense((l) => 8 * (sizes[l]! + 1) * sizes[l + 1]!),
+          };
+        } catch (e) {
+          if (!(e instanceof RangeError)) throw e;
+          this.noKernel = true; // out of kernel memory: the JS buffers from here on (same numbers)
+          this.kernel = k; // not null, so the rebind below restores the JS buffers
+          this.bind(sp);
+          return;
+        }
       } else {
         const { js } = this;
         for (let l = 1; l < sizes.length; l++) {
