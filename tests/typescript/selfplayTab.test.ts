@@ -52,11 +52,11 @@ beforeAll(async () => {
 describe("Self-play tab", () => {
   it("opens with every world type ticked and described, the Recommended preset and Start ready once founders loaded", () => {
     const boxes = [...document.querySelectorAll<HTMLInputElement>("#spRegimes input")];
-    expect(boxes).toHaveLength(13);
+    expect(boxes).toHaveLength(14);
     expect(boxes.filter((b) => b.checked)).toHaveLength(8); // the three extra world types are opt-in
-    expect(boxes.filter((b) => !b.checked).map((b) => b.value)).toEqual(["ambush", "explore", "predation", "hunt", "search"]);
-    expect(document.querySelectorAll("#spRegimes small")).toHaveLength(13);
-    expect($("spRegimeCount").textContent).toBe("8 of 13");
+    expect(boxes.filter((b) => !b.checked).map((b) => b.value)).toEqual(["ambush", "explore", "predation", "hunt", "search", "roam"]);
+    expect(document.querySelectorAll("#spRegimes small")).toHaveLength(14);
+    expect($("spRegimeCount").textContent).toBe("8 of 14");
     expect(document.querySelector<HTMLInputElement>("input[name=spPreset]:checked")!.value).toBe("recommended");
     expect($<HTMLSelectElement>("spFounder").options.length).toBeGreaterThan(0);
     expect($<HTMLButtonElement>("spStart").disabled).toBe(false);
@@ -84,7 +84,7 @@ describe("Self-play tab", () => {
     expect($("spStartNote").textContent).toMatch(/at least one world type/);
     click("spRegimesAll");
     expect($<HTMLButtonElement>("spStart").disabled).toBe(false);
-    expect($("spRegimeCount").textContent).toBe("13 of 13");
+    expect($("spRegimeCount").textContent).toBe("14 of 14");
   });
 
   it("suggests a kill bonus when predation is ticked and applies it on request", () => {
