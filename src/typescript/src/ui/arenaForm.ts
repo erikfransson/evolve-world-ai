@@ -62,7 +62,8 @@ export interface RunConfig {
   poisonCost: number; // ES only: reward cost per poison bite, 0 to MAX_POISON_COST
 }
 
-export const DEFAULT_RUN: RunConfig = { method: "es", population: 100, iterations: 5000, episodes: 1, sigma: 0.08, lr: 0.02, tiles: "auto", bpLr: 0.003, bpEpisodes: 16, poisonCost: DEFAULT_POISON_COST };
+export const TRAINED_BP_LR = 0.0005; // backprop lr for a trained start (TRAIN_TIERS_TRAINED): the default 0.003 can collapse a tuned brain
+export const DEFAULT_RUN: RunConfig = { method: "backprop", population: 100, iterations: 5000, episodes: 1, sigma: 0.08, lr: 0.02, tiles: "auto", bpLr: 0.003, bpEpisodes: 16, poisonCost: DEFAULT_POISON_COST };
 
 const rr = range<RunConfig>;
 const es = (c: RunConfig): boolean => c.method === "es";

@@ -22,7 +22,7 @@ import { energyBudget, f1, renderEnergy } from "./ui/energyCard.ts";
 import type { RlInMessage, RlIteration, RlOutMessage, TrainMethod } from "./worker/rlProtocol.ts";
 import { ARENA_HELD_SEEDS } from "./worker/rlProtocol.ts";
 import { BrainReplay } from "./ui/arenaBrain.ts";
-import { DEFAULT_DESIGN, DEFAULT_RUN, DESIGN_FORM, RUN_FORM, designPlan, planDesign, startOptions, trainingRecord } from "./ui/arenaForm.ts";
+import { DEFAULT_DESIGN, DEFAULT_RUN, DESIGN_FORM, RUN_FORM, TRAINED_BP_LR, designPlan, planDesign, startOptions, trainingRecord } from "./ui/arenaForm.ts";
 import { ARENA_KIND, bestFounder, change, customEnv, envsForKind, kindRejection, planSummary } from "./ui/arenaPick.ts";
 import { FAVOURITES_KEY, addFavourite, loadFavourites, loadSpeed, removeFavourite, saveSpeed } from "./ui/arenaStore.ts";
 import { drawCreaturePreview } from "./ui/creaturePreview.ts";
@@ -745,6 +745,7 @@ $("saved").addEventListener("change", showStart);
 designForm.init($<HTMLFormElement>("setup"), showStart);
 runForm.init($<HTMLFormElement>("setup"), () => render());
 document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", showStart));
+document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", () => runForm.fill({ ...runForm.read(), bpLr: source() === "design" ? DEFAULT_RUN.bpLr : TRAINED_BP_LR }))); // a trained start gets the low backprop rate
 $("customBox").addEventListener("input", showCustom);
 $("customBox").addEventListener("change", showCustom);
 $("addRival").addEventListener("click", () => {

@@ -95,6 +95,12 @@ describe("the form", () => {
     expect(presetConfig("gentle", { ...DEFAULT_SELFPLAY, killReward: 0.36 }).killReward).toBe(0.36);
   });
 
+  it("sends the long-run settings of the Recommended preset, and notes a start already near the plateau", () => {
+    expect(settingsOf(DEFAULT_SELFPLAY, ["plains"], "recommended")).toMatchObject({ sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 });
+    expect(applyOut(emptyView(), { type: "ready", held: score(0.8), members: 3, poolMissing: false, foundersMissing: false }).notes.join()).toMatch(/near the best self-play reaches/);
+    expect(applyOut(emptyView(), { type: "ready", held: score(0.6), members: 3, poolMissing: false, foundersMissing: false }).notes).toEqual([]);
+  });
+
   it("has a field for every config value and ids the Arena's own forms do not use", () => {
     const ids = SELFPLAY_FORM.sections.flatMap((s) => s.fields.map((f) => f.id));
     expect(ids.every((id) => id.startsWith("sp"))).toBe(true);

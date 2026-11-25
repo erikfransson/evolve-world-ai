@@ -12,7 +12,7 @@ import { planUpkeep } from "../sim/sensors.ts";
 import { ALL_REGIMES, configFor, draw } from "../sim/rl/selfplayWorlds.ts";
 import { SELFPLAY_PRESETS, HELD_SEEDS_DEFAULT } from "../worker/selfPlayProtocol.ts";
 import type { SelfPlayIn, SelfPlayOut } from "../worker/selfPlayProtocol.ts";
-import { DEFAULT_REGIMES, DEFAULT_SELFPLAY, PREDATION_KILL, REGIME_TEXT, SELFPLAY_FORM, matchPreset, presetConfig, settingsOf } from "./selfplayForm.ts";
+import { DEFAULT_REGIMES, DEFAULT_SELFPLAY, DEFAULT_START_FOUNDER, PREDATION_KILL, REGIME_TEXT, SELFPLAY_FORM, matchPreset, presetConfig, settingsOf } from "./selfplayForm.ts";
 import { Chart } from "./selfplayChart.ts";
 import { applyOut, curves, emptyView, heldChange, opponentMix, worldMix } from "./selfplayState.ts";
 import type { SelfPlayStatus, SelfPlayView } from "./selfplayState.ts";
@@ -80,8 +80,10 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     syncButtons();
   }
 
-  const fillFounders = (): void => {
+  const fillFounders = (pick?: string): void => {
     $<HTMLSelectElement>("spFounder").replaceChildren(...founders.map((f, i) => new Option(`${f.name} · ${f.plan.rayCount} rays, hidden ${f.plan.hiddenLayers.join("+")}`, String(i)))); // Option text, never HTML
+    const at = founders.findIndex((f) => f.id === pick);
+    if (at >= 0) input("spFounder").value = String(at);
     $("spFounderBlurb").textContent = founders[Number(input("spFounder").value)]?.blurb ?? "";
     showStart();
   };
@@ -377,7 +379,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
   $("spRegimesNone").addEventListener("click", () => setAll(false));
   $("spImportFile").addEventListener("change", () => void importFile());
   $("spPoolEntry").addEventListener("change", showStart);
-  $("spFounder").addEventListener("change", fillFounders);
+  $("spFounder").addEventListener("change", () => fillFounders());
   $("spSaved").addEventListener("change", showStart);
   document.querySelectorAll<HTMLInputElement>("input[name=spSource]").forEach((el) => el.addEventListener("change", showStart));
   form.init($<HTMLFormElement>("spSetup"), showPreset);
@@ -399,7 +401,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => (founders = parseFounders(data)))
     .catch(() => (founders = []))
-    .then(fillFounders);
+    .then(() => fillFounders(DEFAULT_START_FOUNDER)); // self-play from the Juggernaut makes it worse (T11 E5b), the Grazer is the founder that can gain
   void loadPool(urls.pool).then((p) => {
     pool = p ?? [];
     fillPool();

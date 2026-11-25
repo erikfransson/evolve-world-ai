@@ -24,7 +24,7 @@ export const DEFAULT_SELFPLAY: SelfPlayConfig = { worlds: first.worlds!, lr: fir
 // The settings a preset sets, on top of the form's other fields.
 export const presetConfig = (id: string, base: SelfPlayConfig = DEFAULT_SELFPLAY): SelfPlayConfig => {
   const s = SELFPLAY_PRESETS.find((p) => p.id === id)?.settings;
-  return s ? { ...base, worlds: s.worlds!, lr: s.lr!, epochs: s.epochs!, foodReward: s.foodReward!, poisonCost: s.poisonCost! } : base;
+  return s ? { ...base, worlds: s.worlds!, lr: s.lr!, epochs: s.epochs!, foodReward: s.foodReward!, poisonCost: s.poisonCost! } : base; // the long-run settings (decay, anchor) ride with the preset id, not the form
 };
 
 const PRESET_KEYS = ["worlds", "lr", "epochs", "foodReward", "poisonCost"] as const; // the preset settings the form shows
@@ -36,7 +36,7 @@ export const matchPreset = (c: SelfPlayConfig): string | null =>
 // The worker's settings for a form and the world types ticked (the preset's gamma and lambda stay as set there).
 export function settingsOf(c: SelfPlayConfig, regimes: readonly Regime[], preset: string | null): SelfPlaySettings {
   const p = SELFPLAY_PRESETS.find((x) => x.id === (preset ?? SELFPLAY_PRESETS[0]!.id))!.settings;
-  return { regimes: [...regimes], worlds: c.worlds, lr: c.lr, criticLr: p.criticLr, epochs: c.epochs, gamma: p.gamma, lambda: p.lambda, foodReward: c.foodReward, killReward: c.killReward, poisonCost: c.poisonCost };
+  return { regimes: [...regimes], worlds: c.worlds, lr: c.lr, criticLr: p.criticLr, sampleCap: p.sampleCap, minibatch: p.minibatch, lrDecay: p.lrDecay, lrEnd: p.lrEnd, anchor: p.anchor, epochs: c.epochs, gamma: p.gamma, lambda: p.lambda, foodReward: c.foodReward, killReward: c.killReward, poisonCost: c.poisonCost };
 }
 
 export const REGIME_TEXT: Record<Regime, { name: string; text: string }> = {
@@ -55,6 +55,7 @@ export const REGIME_TEXT: Record<Regime, { name: string; text: string }> = {
   search: { name: "Search (extra)", text: "A big world where the bodies start together and nearly all the food lies in one to three patches out of sight. Slow, wide sweeps beat a straight run." },
 };
 export const DEFAULT_REGIMES: readonly Regime[] = REGIMES; // the eight ticked at first; the extra ones are opt-in
+export const DEFAULT_START_FOUNDER = "grazer"; // the Founder the tab opens on
 export const PREDATION_KILL = 0.36; // suggested kill bonus with predation or hunt worlds
 
 const sp = range<SelfPlayConfig>;

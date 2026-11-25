@@ -143,6 +143,7 @@ export interface CoreState {
 // What the held-out check needs from its host: how to score a learner, and what to do with a new best.
 export interface CheckHooks {
   score: (l: Learner, seeds: number) => Promise<HeldScore>;
+  confirm?: (l: Learner, seeds: number, bar: number) => Promise<boolean>; // a candidate best must pass this on other seeds (the maximum over many checks on the same seeds is noise)
   onBest?: (l: Learner) => void;
 }
 
@@ -209,7 +210,7 @@ export class SelfPlayCore {
   async check(): Promise<{ heldOut: HeldScore; best: boolean }> {
     const l = this.learner();
     const heldOut = await this.hooks!.score(l, this.o.evalSeeds);
-    const best = this.best === null || heldOut.survival > this.best;
+    const best = this.best === null || (heldOut.survival > this.best && (!this.hooks!.confirm || (await this.hooks!.confirm(l, this.o.evalSeeds, this.best))));
     if (best) {
       this.best = heldOut.survival;
       this.hooks!.onBest?.(l);

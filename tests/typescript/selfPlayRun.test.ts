@@ -134,9 +134,12 @@ describe("coreOptions", () => {
     expect(coreOptions({ regimes: ["predation", "plains"], killReward: 0.36 }, 7)).toMatchObject({ regimes: ["plains", "predation"], killReward: 0.36 }); // the extra world types are allowed
   });
 
-  it("the presets are G8 and its gentle variant, and sit within the ranges", () => {
+  it("the presets are X of E4 and the gentle G8 variant, and sit within the ranges", () => {
     const [rec, gentle] = SELFPLAY_PRESETS;
-    expect(rec!.settings).toMatchObject({ lr: 3e-3, epochs: 4, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3 });
+    expect(rec!.settings).toMatchObject({ lr: 3e-3, epochs: 4, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3, sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 });
+    expect(coreOptions({ ...rec!.settings, regimes: [...REGIMES] }, 1)).toMatchObject({ sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 });
+    expect(coreOptions({ regimes: [...REGIMES], sampleCap: -5, minibatch: 1, lrDecay: 1e9, lrEnd: 0, anchor: 9 }, 1)).toMatchObject({ sampleCap: 0, minibatch: 64, lrDecay: 100000, lrEnd: 0.01, anchor: 0.1 });
+    expect(coreOptions({ regimes: [...REGIMES] }, 1)).toMatchObject({ sampleCap: 16384, minibatch: 256, lrDecay: 0, lrEnd: 1, anchor: 0 }); // a settings object without them keeps the core defaults
     expect(gentle!.settings).toMatchObject({ lr: 1e-3, epochs: 2 });
     for (const p of SELFPLAY_PRESETS) expect(coreOptions({ ...p.settings, regimes: [...REGIMES] }, 1)).toMatchObject(p.settings);
   });

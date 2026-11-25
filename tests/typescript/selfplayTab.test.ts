@@ -120,7 +120,7 @@ describe("Self-play tab", () => {
     expect(start.type).toBe("start");
     if (start.type !== "start") return;
     plan = start.learner.plan;
-    expect(start.settings).toMatchObject({ regimes: ["plains", "brawl"], lr: 3e-3, epochs: 4, foodReward: 0.3, killReward: 0, poisonCost: 0.3 });
+    expect(start.settings).toMatchObject({ regimes: ["plains", "brawl"], lr: 3e-3, epochs: 4, foodReward: 0.3, killReward: 0, poisonCost: 0.3, sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 });
     expect(start).toMatchObject({ leagueFounders: true, rounds: 0, heldEvery: 10 });
     expect(start.learner.genome.length).toBeGreaterThan(0);
     expect(start.from).toMatch(/^founder /);

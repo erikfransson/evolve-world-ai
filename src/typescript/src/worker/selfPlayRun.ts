@@ -1,7 +1,7 @@
 import type { Founder } from "../live/founders.ts";
 import type { PoolEntry } from "../sim/seedPool.ts";
 import type { Library } from "../sim/rl/env.ts";
-import { foundersEnvs, heldScore } from "../sim/rl/heldScore.ts";
+import { EVAL_SEED_OFFSET, foundersEnvs, heldScore } from "../sim/rl/heldScore.ts";
 import { missingFounders, serialiseLearner } from "../sim/rl/library.ts";
 import { standings } from "../sim/rl/league.ts";
 import { CORE_DEFAULTS, SelfPlayCore } from "../sim/rl/selfplayCore.ts";
@@ -24,6 +24,7 @@ export interface Assets {
   founders: Founder[];
 }
 
+const CONFIRM_SEED_OFFSET = EVAL_SEED_OFFSET + 1000; // a second, disjoint seed block: a new best must also beat the old one here
 const LEAGUE_EVERY = 5; // rounds between league standings, and at every new snapshot
 
 const clamp = (v: unknown, lo: number, hi: number, fallback: number): number => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
@@ -49,6 +50,11 @@ export function coreOptions(s: SelfPlaySettings, seed: number): CoreOptions {
     entropy: clamp(s.entropy, 0, 0.1, 0),
     crowd: Math.round(clamp(s.crowd, 0, 60, 0)),
     seconds: clamp(s.seconds, 0, 300, 0),
+    sampleCap: Math.round(clamp(s.sampleCap, 0, 200000, d.sampleCap)),
+    minibatch: Math.round(clamp(s.minibatch, 64, 4096, d.minibatch)),
+    lrDecay: Math.round(clamp(s.lrDecay, 0, 100000, 0)),
+    lrEnd: clamp(s.lrEnd, 0.01, 1, 1),
+    anchor: clamp(s.anchor, 0, 0.1, 0),
   };
 }
 
@@ -112,7 +118,7 @@ export class SelfPlayRun {
     const startLearner = { plan: learner.plan, genome: Float32Array.from(learner.genome) };
     const { pool, library } = this.assets;
     // The core's held-out check (every evalEvery rounds, one update each), scored on this thread.
-    const core = new SelfPlayCore({ ...coreOptions(settings, seed), evalEvery, evalSeeds }, startLearner, this.fixed(), this.pool, { score: async (l, n) => heldScore(l, n, pool, library) });
+    const core = new SelfPlayCore({ ...coreOptions(settings, seed), evalEvery, evalSeeds }, startLearner, this.fixed(), this.pool, { score: async (l, n) => heldScore(l, n, pool, library), confirm: async (l, n, bar) => heldScore(l, n, pool, library, CONFIRM_SEED_OFFSET).survival > bar });
     const missing = missingFounders(foundersEnvs().map((e) => e.env), library);
     if (missing.length) this.post({ type: "note", message: `The Live founders did not load, so ${missing.map((k) => k.slice(8)).join(", ")} rivals in the held-out check are random creatures.` });
     const startScore = (await core.check()).heldOut; // the start is the first best
