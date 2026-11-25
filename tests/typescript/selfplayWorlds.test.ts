@@ -6,7 +6,7 @@ import { seasonFactor } from "../../src/typescript/src/sim/ecoConfig.ts";
 import { Ecosystem } from "../../src/typescript/src/sim/ecosystem.ts";
 import { parseFounders } from "../../src/typescript/src/live/founders.ts";
 import { terrainOf } from "../../src/typescript/src/sim/terrain.ts";
-import { ALL_REGIMES, BURN, EXPLORE, SEARCH, EXTRA_REGIMES, GATE, LIVE_RULES, PREDATION, START_ENERGY_SHARE, STILL_UPKEEP, REGIMES, configFor, draw, buildWorld, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
+import { ALL_REGIMES, BURN, EXPLORE, ROAM, SEARCH, EXTRA_REGIMES, GATE, LIVE_RULES, PREDATION, START_ENERGY_SHARE, STILL_UPKEEP, REGIMES, configFor, draw, buildWorld, placeGroups, playWorld, regimeGate, regimeOf } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
 import { HIT_FOOD, HIT_POISON } from "../../src/typescript/src/sim/types.ts";
 import { charger } from "../../src/typescript/src/sim/rl/env.ts";
 
@@ -175,7 +175,7 @@ describe("selfplayWorlds", () => {
   //   explore   0.41 / 0.19 / 0.62 (6 seeds)
   //   predation 0.35 / 0.20 / 0.59
   // hunt is left out: its dummies are free food for the real bodies (founders die about 10%), and it is trained for kills, not survival pressure.
-  it.each(EXTRA_REGIMES.filter((r) => r !== "hunt" && r !== "search"))("%s passes the regime gate with the shipped founders", (regime) => {
+  it.each(EXTRA_REGIMES.filter((r) => r !== "hunt" && r !== "search" && r !== "roam"))("%s passes the regime gate with the shipped founders", (regime) => {
     const row = regimeGate(regime, founders(), seeds8);
     expect(row.still).toBeLessThan(GATE.probeMax);
     expect(row.straight).toBeLessThan(GATE.probeMax);
@@ -220,6 +220,43 @@ describe("selfplayWorlds", () => {
     }
     expect(Math.max(...starts) - Math.min(...starts)).toBeGreaterThan(0.4); // the start is not pinned to the middle
   });
+
+  // Roam: 6-9 food clusters 1.15 to 2 rays apart, bodies start in the gaps. Probe, 24 seeds (S/roam/probe.ts, homogeneous crowd, life / survival / starved after eating
+  // of the dead): still 0.43 / 0 / 0, full thrust 0.15 / 0.06 / 0.06, Grazer 0.78 / 0.57 / 0.71, Gentle Grazer 0.79 / 0.61 / 0.67, base-h2 0.75 / 0.51 / 0.59.
+  it.each([120, 180])("roam (rays %i): draws are deterministic, in spec, clusters spaced by the ray, start food only in clusters, bodies start clear of them", (ray) => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const w = draw("roam", seed, ray);
+      expect(draw("roam", seed, ray)).toEqual(w);
+      expect(w.crowd).toBeGreaterThanOrEqual(12); expect(w.crowd).toBeLessThanOrEqual(20);
+      expect(w.seconds).toBeGreaterThanOrEqual(150); expect(w.seconds).toBeLessThanOrEqual(180);
+      const cl = w.clusters!;
+      expect(cl.length).toBeGreaterThanOrEqual(3); expect(cl.length).toBeLessThanOrEqual(ROAM.clusters[1]);
+      cl.forEach((c, i) => { // the nearest other cluster centre lies 1.15 to 2 rays away at the time it was drawn, and never closer than 1.15 rays to any earlier one
+        const prior = cl.slice(0, i).map((o) => Math.hypot(o.x - c.x, o.y - c.y));
+        if (i > 0) { expect(Math.min(...prior)).toBeGreaterThanOrEqual(ROAM.spaceMult[0] * ray - 1e-9); expect(Math.min(...prior)).toBeLessThanOrEqual(ROAM.spaceMult[1] * ray + 1e-9); }
+      });
+      const food = w.items!.filter((i) => i.kind === HIT_FOOD), poison = w.items!.filter((i) => i.kind === HIT_POISON);
+      expect(food.length).toBe(w.food); expect(poison.length).toBe(w.poison);
+      expect(poison.length / food.length).toBeLessThan(0.16);
+      for (const f of food) expect(cl.some((c) => Math.hypot(f.x - c.x, f.y - c.y) <= c.r + 1e-9)).toBe(true);
+      expect(configFor(w).eco.foodRegrow).toBeGreaterThan(0); // 8% of the supply regrows at random spots, cap at the start food
+      expect(w.regrow * w.seconds).toBeLessThan(0.15 * w.food);
+      const spots = placeGroups(w, [w.crowd])[0]!;
+      expect(spots.length).toBe(w.crowd);
+      const clear = spots.filter((sp) => cl.every((c) => Math.hypot(sp.x - c.x, sp.y - c.y) >= c.r + 30 - 1e-9)).length;
+      expect(clear).toBeGreaterThanOrEqual(w.crowd - 2); // uniform spots with a rare fallback after 50 tries
+    }
+  });
+
+  it("roam: still and full-thrust bodies die, still ones eat nothing, founders lose 20 to 85% of their bodies", () => {
+    const row = regimeGate("roam", founders(), seeds8);
+    expect(row.still).toBeLessThan(GATE.probeMax);
+    expect(row.straight).toBeLessThan(GATE.probeMax);
+    expect(row.mixedStraight).toBeLessThan(GATE.probeMax);
+    expect(row.foundersDead).toBeGreaterThanOrEqual(0.2);
+    expect(row.foundersDead).toBeLessThanOrEqual(0.85);
+    expect(playWorld(draw("roam", 3), [charger("ecosystem", 0)]).food).toBeLessThan(0.1);
+  }, 120_000);
 
   it("ambush: a slow drift outlives a full-thrust cruiser, which finds no more food", () => {
     const slow = chargerStats("ambush", 0.15), cruise = chargerStats("ambush", 1);
