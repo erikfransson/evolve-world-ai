@@ -11,7 +11,7 @@ import { HUNT, dummiesOf, draw } from "../../src/typescript/src/sim/rl/selfplayW
 // The end-of-episode bootstrap, the time-blind critic, hunt dummy energy ranges and the kill-reward scope.
 
 const tiny: Partial<SelfPlayOptions> = { rounds: 2, worlds: 2, regimes: ["plains"], crowd: 6, seconds: 6, founders: "oracle,rammer", snapshotEvery: 1, sampleCap: 0, quiet: true };
-const core = (l: RoundLog): Omit<RoundLog, "cpu" | "wall" | "learnSec"> => { const { cpu: _c, wall: _w, learnSec: _l, ...rest } = l; return rest; };
+const core = (l: RoundLog): Omit<RoundLog, "cpu" | "wall" | "learnSec" | "playSec" | "evalSec"> => { const { cpu: _c, wall: _w, learnSec: _l, playSec: _p, evalSec: _e, ...rest } = l; return rest; };
 const dir = mkdtempSync(join(tmpdir(), "selfplayboot-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 

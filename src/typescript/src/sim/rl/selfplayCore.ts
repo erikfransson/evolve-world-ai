@@ -99,6 +99,8 @@ export interface RoundLog {
   saturated: number[]; // share of hidden units with |activation| > SAT_ACT, per hidden layer
   thetaNorm: number; // L2 norm of the policy weights after the update
   learnSec: number; // wall seconds of the update
+  playSec?: number; // wall seconds of the worlds' play (pool.play)
+  evalSec?: number; // wall seconds of the held-out check this round (0 when none)
   heldOut?: HeldScore; // the held-out check after this update (evalEvery)
   best?: boolean; // that check is the best so far
   bootMean?: number; // mean critic V at the time cap over the bodies alive then (used as the bootstrap only with endBootstrap)
@@ -245,7 +247,9 @@ export class SelfPlayCore {
       jobs.push({ world: buildWorld(d, groups), task: { noiseSeed: deriveSeed(o.seed, 0x7a51, seed), policies: [policy], repeat: 3, gamma: o.gamma, lambda: o.lambda, everyTick: o.everyTick, ...(o.endBootstrap === false ? { bootstrap: false } : {}), ...(o.foodReward || kill || o.energyShaping || o.energyReward || o.poisonCost !== SURVIVAL_REWARD.poisonCost || endEnergy !== SURVIVAL_REWARD.endEnergy ? { reward: { ...SURVIVAL_REWARD, endEnergy, poisonCost: o.poisonCost, food: o.foodReward, kill, energyPotential: (o.energyShaping * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP), energyReward: (o.energyReward * SURVIVAL_REWARD.perMinute) / (60 * STILL_UPKEEP) } } : {}) } });
       meta.push({ regime, names: jobs[jobs.length - 1]!.world.groups.map((g) => g.name), seconds: d.seconds }); // the built world's groups, which end with the hunt dummies
     }
+    const tp = performance.now();
     const results = await this.pool.play(jobs);
+    const playSec = (performance.now() - tp) / 1000;
     const rollouts: BodyRollout[] = [];
     const lives: number[] = [], shares: number[] = [], learnLives: number[] = [], foods: number[] = [], poisons: number[] = [];
     let kills = 0;
@@ -301,14 +305,16 @@ export class SelfPlayCore {
       this.avgRing.push(Float32Array.from(this.ppo.theta));
       if (this.avgRing.length > o.avgKeep) this.avgRing.shift();
     }
+    const te = performance.now();
     const held = o.evalEvery > 0 && live.mainUpdates % o.evalEvery === 0 ? await this.check() : null;
+    const evalSec = held ? (performance.now() - te) / 1000 : 0;
     this.round++;
     const minutes = sum(lives) / 60;
     return {
       round: this.round, updates: live.mainUpdates, worlds: o.worlds, samples: rollouts.reduce((s, b) => s + b.logp.length, 0), bodies: rollouts.length,
       mainLife: mean(lives), mainLifeShare: mean(shares), learnLife: mean(learnLives), food: mean(foods), poison: mean(poisons), foodPerMin: sum(foods) / minutes, thrust: thrust / decisions, brake: brake / decisions, turnSat: turnSat / decisions, thrustSat: thrustSat / decisions, killsPerMin: kills / minutes, poisonPerMin: sum(poisons) / minutes, regimes, opponents,
       train: step.train, kl: this.ppo.lastKl, lr: o.lr * lrScale, logStd: dg.logStd, explainedVar: dg.explainedVar, clipFrac: dg.clipFrac, gradNorm: dg.gradNorm, saturated: dg.saturated,
-      bootMean: ends.length ? mean(ends) : 0, evMid, thetaNorm: Math.hypot(...dg.layerNorm), learnSec, ...(held ?? {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
+      bootMean: ends.length ? mean(ends) : 0, evMid, thetaNorm: Math.hypot(...dg.layerNorm), learnSec, playSec, evalSec, ...(held ?? {}), forgetting: forgettingIndex(live).index, cycling: cyclingIndex(live).index, snapshot: ev.snapshot, cpu: 0, wall: (performance.now() - t0) / 1000,
     };
   }
 }
