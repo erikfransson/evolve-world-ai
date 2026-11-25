@@ -2,7 +2,7 @@ import { loadPool } from "../sim/seedPool.ts";
 import type { PoolEntry } from "../sim/seedPool.ts";
 import { parseFounders } from "../live/founders.ts";
 import type { Founder } from "../live/founders.ts";
-import { BLANK_ENV, poolLearner } from "../sim/rl/env.ts";
+import { BLANK_ENV, TRAINED_START_WARMUP, poolLearner } from "../sim/rl/env.ts";
 import type { Learner } from "../sim/rl/env.ts";
 import { MAX_FILE_BYTES, creatureFile, fileLearner, parseCreatureFile } from "../sim/rl/creatureFile.ts";
 import type { CreatureFile } from "../sim/rl/creatureFile.ts";
@@ -210,7 +210,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
       });
     };
     send({
-      type: "start", learner: serialiseLearner(start.learner), from: start.from, settings: settingsOf(cfg, chosen, presetFor(cfg, lastPreset)), leagueFounders: input("spLeagueFounders").checked,
+      type: "start", learner: serialiseLearner(start.learner), from: start.from, settings: { ...settingsOf(cfg, chosen, presetFor(cfg, lastPreset)), ...(source() !== "pool" ? { criticWarmup: TRAINED_START_WARMUP } : {}) }, leagueFounders: input("spLeagueFounders").checked,
       seed: Math.floor(Math.random() * 0x7fffffff), rounds: cfg.rounds, heldEvery: cfg.heldEvery, heldSeeds: HELD_SEEDS_DEFAULT, gentle: input("spGentle").checked,
       poolUrl: urls.pool, libraryUrl: urls.library, foundersUrl: urls.founders,
     });

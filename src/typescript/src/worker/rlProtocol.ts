@@ -10,7 +10,7 @@ export interface RlRunOptions extends Omit<EsOptions, "shaping">, Partial<Pick<E
   episodes: number; // seeds per candidate and env each iteration
   iterations: number; // the run stops after this many
   poisonCost?: number; // ES only: reward.poison put on every env that has none, 0 to 10, default 1 (backprop has its own poisonPenalty)
-  backprop?: Partial<Pick<PpoOptions, "lr" | "episodes">>; // with method "backprop"; the ES fields above then do not apply
+  backprop?: Partial<Pick<PpoOptions, "lr" | "episodes" | "criticWarmup">>; // with method "backprop"; the ES fields above then do not apply
 }
 
 export const MAX_SHOW_TILES = 48; // episodes recorded per show at most

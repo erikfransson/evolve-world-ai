@@ -211,6 +211,7 @@ export function randomLearner(env: Pick<EnvSpec, "world" | "role">, seed: number
   return { plan, genome: randomGenome(layerSizes(config, plan), rng) };
 }
 
+export const TRAINED_START_WARMUP = 20; // critic-only updates the Arena's PPO and Self-play tabs run before they move an already trained start (the critic starts fresh)
 export const BLANK_ENV: EnvSpec = { id: "", name: "", description: "", world: "ecosystem", role: 0, size: [400, 400], food: 0, poison: 0, foodRegrow: 0, seconds: 1, rivals: [], reward: {}, tags: [] };
 
 // Random rivals depend only on the env, the episode seed and their own seed, and a candidate is scored on the same seeds

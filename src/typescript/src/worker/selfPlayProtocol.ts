@@ -6,7 +6,7 @@ import type { Regime } from "../sim/rl/selfplayWorlds.ts";
 // Messages between the Arena's Self-play tab and its worker (selfPlayWorker.ts).
 
 // The settings the tab sets (crowd and seconds, 0 as drawn, are for tests and probes); the run keeps each within its range (selfPlayRun.ts) and takes the rest from CORE_DEFAULTS.
-export type SelfPlaySettings = Partial<Pick<CoreOptions, "worlds" | "lr" | "criticLr" | "epochs" | "gamma" | "lambda" | "foodReward" | "killReward" | "poisonCost" | "snapshotEvery" | "entropy" | "crowd" | "seconds" | "sampleCap" | "minibatch" | "lrDecay" | "lrEnd" | "anchor">> & { regimes: Regime[] };
+export type SelfPlaySettings = Partial<Pick<CoreOptions, "worlds" | "lr" | "criticLr" | "epochs" | "gamma" | "lambda" | "foodReward" | "killReward" | "poisonCost" | "snapshotEvery" | "entropy" | "crowd" | "seconds" | "sampleCap" | "minibatch" | "lrDecay" | "lrEnd" | "anchor" | "criticWarmup">> & { regimes: Regime[] };
 
 export interface SelfPlayPreset {
   id: string;

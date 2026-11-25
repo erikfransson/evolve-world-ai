@@ -96,7 +96,7 @@ const RUN_SECTIONS: readonly Section<RunConfig>[] = [
   },
 ];
 // The worker's start options for a run form: ES settings, backprop's own, and the ES-only poison cost.
-export const startOptions = (cfg: RunConfig, decay: number) => ({ pairs: Math.round(cfg.population / 2), sigma: cfg.sigma, lr: cfg.lr, decay, episodes: cfg.episodes, iterations: cfg.iterations, backprop: { lr: cfg.bpLr, episodes: cfg.bpEpisodes }, ...(cfg.method === "es" ? { poisonCost: cfg.poisonCost } : {}) });
+export const startOptions = (cfg: RunConfig, decay: number, warmup = 0) => ({ pairs: Math.round(cfg.population / 2), sigma: cfg.sigma, lr: cfg.lr, decay, episodes: cfg.episodes, iterations: cfg.iterations, backprop: { lr: cfg.bpLr, episodes: cfg.bpEpisodes, ...(warmup ? { criticWarmup: warmup } : {}) }, ...(cfg.method === "es" ? { poisonCost: cfg.poisonCost } : {}) });
 
 // The training record of a saved file: the poison cost is named for ES runs, whose held-out scores include it (backprop's do not).
 export const trainingRecord = (r: { envs: string[]; iterations: number; from: string; heldStart: number | null; heldEnd: number | null; poisonCost: number | null }, date: string): CreatureFile["training"] => ({ envs: r.envs, iterations: r.iterations, from: r.from, heldStart: r.heldStart, heldEnd: r.heldEnd, date, ...(r.poisonCost === null ? {} : { poisonCost: r.poisonCost }) });
