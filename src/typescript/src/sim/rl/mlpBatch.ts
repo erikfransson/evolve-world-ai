@@ -1,6 +1,7 @@
 import { fastTanh } from "../brain.ts";
 import { MlpKernel } from "./mlpKernel.ts";
 import type { MlpExports } from "./mlpKernel.ts";
+import { wasmAvailable } from "../wasm/loader.ts";
 
 // Batched forward and backward of an MLP in the brain's genome layout, for the PPO update (WP11).
 // Every sum adds in the same order as Mlp.forward and Mlp.backward (inputs in index order, gradient entries in sample order, delta sums in row order),
@@ -549,6 +550,7 @@ export class MlpForward {
   readonly out: Float64Array; // row r's outputs at r * outStride after a run (the first `used` of them)
   readonly outStride: number;
   private readonly sizes: readonly number[];
+  private readonly k: MlpKernel;
   private readonly x: MlpExports;
   private readonly idx: Uint16Array;
   private readonly vals: Float32Array;
@@ -572,6 +574,7 @@ export class MlpForward {
       acts: sizes.map((n, l) => (l > 0 ? k.alloc(8 * cap * n) : 0)),
     };
     const b = k.buffer; // no alloc after this point, so the views stay attached
+    this.k = k;
     this.x = k.x;
     this.p = p;
     this.idx = new Uint16Array(b, p.idx, cap * nIn);
@@ -602,14 +605,23 @@ export class MlpForward {
     }
   }
 
+  // Kernels given back by release, reused by the next create (every rollout would otherwise make two new instances).
+  private static spare: MlpKernel[] = [];
+
   static create(sizes: readonly number[], used: number, params: Float32Array | Float64Array, cap: number): MlpForward | null {
-    const k = MlpKernel.create();
+    const k = wasmAvailable() ? (MlpForward.spare.pop() ?? MlpKernel.create()) : null;
     if (!k) return null;
+    k.reset();
     try {
       return new MlpForward(k, sizes, used, params, cap);
     } catch {
       return null; // out of kernel memory: the caller's JS forward (same numbers)
     }
+  }
+
+  // Gives the kernel back for the next create; this forward must not be used after.
+  release(): void {
+    if (MlpForward.spare.length < 8) MlpForward.spare.push(this.k);
   }
 
   // Queues input[offset ... offset + sizes[0]) (its nonzeros, as Mlp.forward's layer 0 reads them) as the next row and returns the row.

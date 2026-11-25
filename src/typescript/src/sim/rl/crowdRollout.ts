@@ -355,6 +355,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     for (let k = 0; k < n; k++) sum += b.rewards[k]!;
     rollouts[b.policy]!.push({ id: b.id, group: b.group, obs: b.obs.slice(0, n * stride), z: b.z.slice(0, n * b.held.length), logp: b.logp.slice(0, n), adv, ret, reward: sum, rewards: b.rewards.slice(0, n), boot: boots[b.id]!, vEnd: vEnds[b.id]! });
   }
+  for (const f of [...fwds, ...criticFwds]) f?.release();
   return { rollouts, outcomes, ticks: played, full };
 }
 

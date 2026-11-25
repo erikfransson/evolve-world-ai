@@ -76,8 +76,9 @@ describe("MlpBatch", () => {
 });
 
 describe("MlpForward", () => {
+  afterEach(() => setWasmDisabled(false));
   // The rollout's kernel forward against Mlp.forward on every row, bit for bit: policy nets (turn and thrust, all outputs), critic, a net without hidden layer.
-  it("matches Mlp.forward bit for bit, over several runs of different row counts", () => {
+  it("matches Mlp.forward bit for bit, over several runs of different row counts and on a reused kernel", () => {
     for (const [sizes, used, seed] of [[[20, 12, 12, 4], 2, 1], [[20, 12, 12, 4], 4, 2], [[21, 32, 1], 1, 3], [[9, 5], 3, 4], [[8, 7, 3], 3, 5]] as [number[], number, number][]) {
       const rng = createRng(seed);
       const params = Float32Array.from(randomGenome(sizes, rng));
@@ -96,12 +97,12 @@ describe("MlpForward", () => {
         r0 += m;
       }
       expect(() => { for (let r = 0; r < 10; r++) f.add(obs, 0); }).toThrow(RangeError);
+      f.release(); // the next shape reuses this kernel and its stale memory
     }
   });
   it("is null without WebAssembly", () => {
     setWasmDisabled(true);
     expect(MlpForward.create([4, 2], 2, new Float32Array(10), 1)).toBeNull();
-    setWasmDisabled(false);
   });
 });
 
