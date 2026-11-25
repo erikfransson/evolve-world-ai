@@ -64,6 +64,10 @@ describe("MlpBatch", () => {
 
   it("matches the one-sample policy net bit for bit (odd batch, extra input column)", () => check([20, 12, 12, 4], 2, 11, true, 1));
   it("matches the one-sample critic bit for bit", () => check([21, 32, 1], 1, 13, false, 2));
+  it("matches with every output used (memory targets as actions), even and odd output counts", () => {
+    check([20, 12, 12, 4], 4, 11, true, 6);
+    check([20, 12, 5], 5, 7, true, 7);
+  });
   it("matches with a batch of a single tile and with a batch smaller than a tile", () => {
     check([20, 12, 12, 4], 2, 4, true, 3);
     check([20, 12, 12, 4], 2, 3, true, 4);

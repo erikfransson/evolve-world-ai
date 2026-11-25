@@ -3,9 +3,8 @@ import type { EcoConfig } from "../ecoConfig.ts";
 import { Ecosystem } from "../ecosystem.ts";
 import type { CastMember, EcoCreature, ItemSpot } from "../ecosystem.ts";
 import { createRng } from "../rng.ts";
-import { OUTPUT_SIZE } from "../sensors.ts";
 import { SenseKernels } from "../wasm/senseKernels.ts";
-import { Mlp, computeGae } from "./ppo.ts";
+import { Mlp, checkActions, computeGae } from "./ppo.ts";
 import type { Rollout } from "./ppo.ts";
 
 // Parameter-shared PPO rollout (T11 WP1): one crowd world where every body of a learning group plays the stochastic policy of its group's
@@ -32,7 +31,7 @@ export interface CrowdWorld {
 export interface CrowdPolicy {
   theta: Float32Array;
   critic: Float32Array;
-  logStd: Float64Array;
+  logStd: Float64Array; // one per action: turn and thrust, or every output (PpoOptions.memoryActions, the sampled memory targets go to the engine)
   criticHidden: number;
 }
 
@@ -96,7 +95,6 @@ export interface CrowdResult {
   full: boolean; // played to the time cap (else every learning body died first)
 }
 
-const ACTIONS = OUTPUT_SIZE; // turn, thrust
 const LOG_2PI = Math.log(2 * Math.PI);
 
 // One kernel set per thread, reused by successive worlds (the Ecosystem resets it).
@@ -136,6 +134,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
   const cast: CastMember[] = [];
   const nets: (Mlp | null)[] = task.policies.map(() => null);
   const strides: number[] = task.policies.map(() => 0);
+  const actions: number[] = task.policies.map(() => 0); // per policy
   const bodies: Body[] = [];
   for (let g = 0, id = 0; g < groups.length; g++) {
     const grp = groups[g]!;
@@ -149,13 +148,14 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const p = task.policies[grp.policy];
       if (!p) throw new Error(`group ${grp.name} has no policy ${grp.policy}`);
       const sizes = layerSizes(config, m.plan);
-      const net = (nets[grp.policy] ??= new Mlp(sizes, ACTIONS));
+      const A = (actions[grp.policy] = checkActions(sizes, p.logStd.length));
+      const net = (nets[grp.policy] ??= new Mlp(sizes, A));
       if (net.sizes.length !== sizes.length || net.sizes.some((s, i) => s !== sizes[i])) throw new Error("bodies of one policy need one brain layout");
       if (p.theta.length !== genomeLength(sizes)) throw new Error("theta does not fit the plan");
       const stride = sizes[0]! + 1;
       strides[grp.policy] = stride;
       cast.push({ ...m, genome: p.theta });
-      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(ACTIONS), m: null, n: 0, bites: 0, eaten: 0, killed: 0, energy: 0, alive: true });
+      bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * A), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(A), m: null, n: 0, bites: 0, eaten: 0, killed: 0, energy: 0, alive: true });
     }
   }
   const critics = task.policies.map((p, i) => (strides[i] ? new Mlp([strides[i]!, p.criticHidden, 1]) : null));
@@ -222,6 +222,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     for (const b of bodies) {
       if (!b.alive) continue;
       const held = b.held;
+      const A = held.length;
       let u: Float64Array | null = null; // the brain's mean on this tick's input (every-tick mode and sample ticks)
       if (sample) {
         // As playRollout's holdAction (the brain's mean plus std x eps, held for `repeat` ticks) or with everyTick its holdNoise (only std x eps held).
@@ -233,12 +234,12 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
         const std = stds[b.policy]!;
         const logStd = task.policies[b.policy]!.logStd;
         let lp = 0;
-        for (let a = 0; a < ACTIONS; a++) {
+        for (let a = 0; a < A; a++) {
           const eps = rng.normal();
           lp += -0.5 * eps * eps - logStd[a]! - 0.5 * LOG_2PI;
           const x = u[a]! + std[a]! * eps;
           held[a] = everyTick ? std[a]! * eps : x;
-          b.z[b.n * ACTIONS + a] = x;
+          b.z[b.n * A + a] = x;
         }
         b.logp[b.n++] = lp;
       }
@@ -249,8 +250,9 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       }
       const out = c.outputArray(f32);
       const o0 = viaKernels ? kernels!.outputAt(c) : 0;
-      if (everyTick) for (let a = 0; a < ACTIONS; a++) out[o0 + a] = Math.tanh(u![a]! + held[a]!);
-      else for (let a = 0; a < ACTIONS; a++) out[o0 + a] = Math.tanh(held[a]!);
+      // Outputs after turn and thrust are the memory targets the engine's memory update reads (sampled with memoryActions).
+      if (everyTick) for (let a = 0; a < A; a++) out[o0 + a] = Math.tanh(u![a]! + held[a]!);
+      else for (let a = 0; a < A; a++) out[o0 + a] = Math.tanh(held[a]!);
     }
     eco.finishTick();
     for (const b of bodies) {
@@ -319,7 +321,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
     const { adv, ret } = computeGae(b.rewards, values, n, g, task.lambda, boots[b.id]!);
     let sum = 0;
     for (let k = 0; k < n; k++) sum += b.rewards[k]!;
-    rollouts[b.policy]!.push({ id: b.id, group: b.group, obs: b.obs.slice(0, n * stride), z: b.z.slice(0, n * ACTIONS), logp: b.logp.slice(0, n), adv, ret, reward: sum, rewards: b.rewards.slice(0, n), boot: boots[b.id]!, vEnd: vEnds[b.id]! });
+    rollouts[b.policy]!.push({ id: b.id, group: b.group, obs: b.obs.slice(0, n * stride), z: b.z.slice(0, n * b.held.length), logp: b.logp.slice(0, n), adv, ret, reward: sum, rewards: b.rewards.slice(0, n), boot: boots[b.id]!, vEnd: vEnds[b.id]! });
   }
   return { rollouts, outcomes, ticks: played, full };
 }

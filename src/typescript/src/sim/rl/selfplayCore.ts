@@ -61,6 +61,7 @@ export interface CoreOptions {
   huntPrey?: [number, number]; // hunt dummies' start energy ranges (default the fixed HUNT values)
   huntDecoy?: [number, number];
   killScope?: "all" | "hunt"; // hunt: the kill reward is paid only in hunt worlds (default all)
+  memoryActions?: boolean; // the memory targets are sampled actions that PPO trains (PpoOptions.memoryActions, default off)
 }
 
 export const CORE_DEFAULTS: CoreOptions = {
@@ -175,7 +176,7 @@ export class SelfPlayCore {
     this.league = createLeague(lcfg);
     setTrained(this.league, "main", start);
     for (const m of fixed) addFixed(this.league, m.id, m.role, m.learner);
-    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, ...(o.criticTime === false ? { criticTime: false } : {}), entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}), ...(o.logStdMin !== undefined ? { logStdMin: o.logStdMin } : {}) };
+    const ppoOptions: Partial<PpoOptions> = { epochs: o.epochs, minibatch: o.minibatch, lr: o.lr, criticLr: o.criticLr, criticHidden: o.hidden, ...(o.criticTime === false ? { criticTime: false } : {}), entropy: o.entropy, sampleCap: o.sampleCap, returnNorm: o.returnNorm, repeat: 3, diag: true, ...(o.anchor ? { anchor: o.anchor } : {}), ...(o.logStdMin !== undefined ? { logStdMin: o.logStdMin } : {}), ...(o.memoryActions ? { memoryActions: true } : {}) };
     this.ppo = new Ppo([BLANK_ENV], start, sizes, ppoOptions, o.seed, null, null);
   }
 
@@ -292,7 +293,8 @@ export class SelfPlayCore {
     const learnSec = (performance.now() - tl) / 1000;
     const dg = this.ppo.lastDiag!;
     let thrust = 0, brake = 0, decisions = 0, turnSat = 0, thrustSat = 0;
-    for (const b of rollouts) for (let k = 1; k < b.z.length; k += 2) {
+    const na = this.ppo.logStd.length; // z holds turn, thrust and (memoryActions) the memory targets per decision
+    for (const b of rollouts) for (let k = 1; k < b.z.length; k += na) {
       const t = Math.tanh(b.z[k]!);
       if (Math.abs(b.z[k - 1]!) > 2) turnSat++;
       if (Math.abs(b.z[k]!) > 2) thrustSat++;

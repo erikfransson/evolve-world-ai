@@ -17,7 +17,8 @@ import { MlpBatch, SparseRows } from "./mlpBatch.ts";
 
 // Backprop RL: PPO (Schulman et al. 2017) on the creature's own brain. The policy samples the pre-tanh turn and thrust of the brain's
 // output layer from a Gaussian with a learned, state-free log-std; the mean action (the brain as it is) is what plays held-out and in the
-// Ecosystem. Memory units are observed but not trained: their targets come from the same weights, with no backprop through time.
+// Ecosystem. Memory units are observed; by default not trained (their targets come from the same weights, with no backprop through time).
+// With memoryActions the memory targets are extra Gaussian actions (memory writes as actions, Peshkin et al. 1999), so the policy gradient trains them.
 // A separate critic sees the brain input plus the time left, and GAE gives the advantages.
 
 export interface PpoOptions {
@@ -43,6 +44,7 @@ export interface PpoOptions {
   returnNorm?: boolean; // the critic learns running-normalised returns (PopArt: its outputs stay in return units, so rollouts are unchanged); off by default
   criticTime?: boolean; // false: a time-blind critic (the time-left input's weights are held at 0, so it sees a constant); on unless false
   anchor?: number; // decoupled decay of the policy weights toward the start genome, per Adam step theta -= lr x anchor x (theta - start); 0 or unset: none
+  memoryActions?: boolean; // the memory-target outputs are sampled actions too (own log-std each); the mean, i.e. the engine's forward, still deploys; off unless true
 }
 
 // gamma per tick for a horizon of about 3 300 ticks (110 s at 30 Hz), long enough to see starvation: PpoOptions.gamma = LONG_HORIZON_GAMMA.
@@ -74,7 +76,14 @@ export interface PpoDiag {
 
 export const PPO_DEFAULTS: PpoOptions = { episodes: 16, epochs: 2, minibatch: 256, lr: 3e-3, criticLr: 3e-3, clip: 0.2, gamma: 0.995, lambda: 0.95, logStd: -0.5, entropy: 0, criticHidden: 32, repeat: 3, everyTick: false, targetKl: 0, logStdMin: -1, poisonPenalty: DEFAULT_POISON_COST };
 
-const ACTIONS = OUTPUT_SIZE; // turn, thrust
+// Actions of the policy: turn and thrust, plus every memory target with memoryActions. A rollout reads the count from its logStd's length.
+export function policyActions(sizes: readonly number[], memoryActions: boolean | undefined): number {
+  return memoryActions === true ? sizes[sizes.length - 1]! : OUTPUT_SIZE;
+}
+export function checkActions(sizes: readonly number[], actions: number): number {
+  if (actions !== OUTPUT_SIZE && actions !== sizes[sizes.length - 1]!) throw new Error("the policy's log-std fits neither turn and thrust nor all outputs");
+  return actions;
+}
 const LOG_2PI = Math.log(2 * Math.PI);
 export const LOG_STD_RANGE = [-3, 1] as const;
 const MAX_GRAD_NORM = 0.5;
@@ -456,7 +465,7 @@ export class Adam {
 interface Batch {
   obs: Float32Array; // n samples of `stride` values: the brain input, then the time left as a fraction
   stride: number;
-  z: Float64Array; // sampled pre-tanh actions, ACTIONS per sample
+  z: Float64Array; // sampled pre-tanh actions, A per sample (the policy's action count)
   logp: Float64Array;
   adv: Float64Array;
   ret: Float64Array;
@@ -512,16 +521,17 @@ export function playRollout(env: EnvSpec, plan: Learner["plan"], task: RolloutTa
   const sizes = layerSizes(layoutConfig(env.world), plan);
   const d = sizes[0]!;
   const stride = d + 1;
-  const policyNet = new Mlp(sizes, ACTIONS);
+  const A = checkActions(sizes, logStd.length);
+  const policyNet = new Mlp(sizes, A);
   const criticNet = new Mlp([stride, task.criticHidden, 1]);
   const rng = createRng(task.noiseSeed);
   const ticks = Math.round(env.seconds / DT);
   const cap = Math.ceil(ticks / repeat);
   const obs = new Float32Array(cap * stride);
-  const z = new Float64Array(cap * ACTIONS);
+  const z = new Float64Array(cap * A);
   const logp = new Float64Array(cap);
   const rewards = new Float64Array(cap);
-  const held = new Float64Array(ACTIONS); // the held action, or with everyTick the held noise
+  const held = new Float64Array(A); // the held action, or with everyTick the held noise
   const std = Float64Array.from(logStd, Math.exp);
   let n = 0;
   let t = 0;
@@ -536,11 +546,11 @@ export function playRollout(env: EnvSpec, plan: Learner["plan"], task: RolloutTa
     obs.set(input, at);
     obs[at + d] = 1 - t / ticks;
     let lp = 0;
-    for (let a = 0; a < ACTIONS; a++) {
+    for (let a = 0; a < A; a++) {
       const eps = rng.normal();
       held[a] = std[a]! * eps;
       lp += -0.5 * eps * eps - logStd[a]! - 0.5 * LOG_2PI;
-      z[n * ACTIONS + a] = u[a]! + std[a]! * eps;
+      z[n * A + a] = u[a]! + std[a]! * eps;
     }
     logp[n++] = lp;
   };
@@ -550,9 +560,9 @@ export function playRollout(env: EnvSpec, plan: Learner["plan"], task: RolloutTa
       const input = c.brain.layerActivations()[0]!;
       const u = policyNet.forward(theta, input);
       sampleAt(input, u);
-      for (let a = 0; a < ACTIONS; a++) held[a] = u[a]! + held[a]!;
+      for (let a = 0; a < A; a++) held[a] = u[a]! + held[a]!;
     }
-    for (let a = 0; a < ACTIONS; a++) c.outputs[a] = Math.tanh(held[a]!);
+    for (let a = 0; a < A; a++) c.outputs[a] = Math.tanh(held[a]!);
     t++;
   };
   // The brain runs every tick and only the noise is held; the logp covers the sample's own tick only (an approximation).
@@ -560,7 +570,7 @@ export function playRollout(env: EnvSpec, plan: Learner["plan"], task: RolloutTa
     const input = c.brain.layerActivations()[0]!;
     const u = policyNet.forward(theta, input);
     if (t % repeat === 0) sampleAt(input, u);
-    for (let a = 0; a < ACTIONS; a++) c.outputs[a] = Math.tanh(u[a]! + held[a]!);
+    for (let a = 0; a < A; a++) c.outputs[a] = Math.tanh(u[a]! + held[a]!);
     t++;
   };
   const act = task.everyTick === true ? holdNoise : holdAction;
@@ -586,7 +596,7 @@ export function playRollout(env: EnvSpec, plan: Learner["plan"], task: RolloutTa
   for (let k = 0; k < n; k++) values[k] = criticNet.forward(critic, obs, k * stride)[0]!;
   const { adv, ret } = computeGae(rewards, values, n, task.gamma ** repeat, task.lambda, 0);
   // Exact-size copies, so a helper hands over buffers with no slack.
-  return { obs: obs.slice(0, n * stride), z: z.slice(0, n * ACTIONS), logp: logp.slice(0, n), adv, ret, reward: result.reward };
+  return { obs: obs.slice(0, n * stride), z: z.slice(0, n * A), logp: logp.slice(0, n), adv, ret, reward: result.reward };
 }
 
 export interface PpoStep {
@@ -631,7 +641,8 @@ export class Ppo {
   private readonly criticNet2: Mlp;
   private batchPol: MlpBatch | null = null; // the batched update's nets (options.batchedUpdate)
   private batchCrit: MlpBatch | null = null;
-  private readonly sd = new Float64Array(ACTIONS); // exp(logStd) of the current minibatch
+  private readonly A: number; // actions (policyActions)
+  private readonly sd: Float64Array; // exp(logStd) of the current minibatch
   private readonly outSize: number; // outputs of the policy net
   private readonly policyAdam: Adam;
   private readonly stdAdam: Adam;
@@ -655,19 +666,21 @@ export class Ppo {
     this.theta = Float32Array.from(learner.genome);
     this.start = Float32Array.from(learner.genome);
     if (this.theta.length !== genomeLength(sizes)) throw new Error("genome does not fit the brain sizes");
-    this.logStd = new Float64Array(ACTIONS).fill(Math.max(this.options.logStdMin ?? LOG_STD_RANGE[0], this.options.logStd)); // a floor above the start raises it before the first update
+    this.A = policyActions(sizes, this.options.memoryActions);
+    this.sd = new Float64Array(this.A);
+    this.logStd = new Float64Array(this.A).fill(Math.max(this.options.logStdMin ?? LOG_STD_RANGE[0], this.options.logStd)); // a floor above the start raises it before the first update
     this.seed = seed;
     this.rng = createRng(deriveSeed(seed, 0x9905));
     const criticSizes = [sizes[0]! + 1, this.options.criticHidden, 1];
     this.critic = randomGenome(criticSizes, this.rng);
     this.criticN = this.options.returnNorm ? Float32Array.from(this.critic) : null;
-    this.policyNet = new Mlp(sizes, ACTIONS);
+    this.policyNet = new Mlp(sizes, this.A);
     this.criticNet = new Mlp(criticSizes);
-    this.policyNet2 = new Mlp(sizes, ACTIONS);
+    this.policyNet2 = new Mlp(sizes, this.A);
     this.criticNet2 = new Mlp(criticSizes);
     this.outSize = sizes[sizes.length - 1]!;
     this.policyAdam = new Adam(this.theta.length, this.options.lr);
-    this.stdAdam = new Adam(ACTIONS, this.options.lr);
+    this.stdAdam = new Adam(this.A, this.options.lr);
     this.criticAdam = new Adam(this.critic.length, this.options.criticLr);
     this.blindCritic();
     if (this.options.sampleCap !== undefined && !(Number.isInteger(this.options.sampleCap) && this.options.sampleCap >= 0)) throw new Error("sampleCap must be a non-negative integer");
@@ -787,7 +800,7 @@ export class Ppo {
     let total = 0;
     for (const r of samples) {
       const n = r.logp.length;
-      if (r.obs.length !== n * stride || r.z.length !== n * ACTIONS || r.adv.length !== n || r.ret.length !== n) throw new Error("rollout arrays do not fit the policy");
+      if (r.obs.length !== n * stride || r.z.length !== n * this.A || r.adv.length !== n || r.ret.length !== n) throw new Error("rollout arrays do not fit the policy");
       assertFinite("rollout", [r.reward]);
       assertFinite("rollout logp", r.logp);
       assertFinite("rollout adv", r.adv);
@@ -811,11 +824,11 @@ export class Ppo {
       n += r.logp.length;
     }
     const stride = this.policyNet.sizes[0]! + 1;
-    let batch: Batch = { obs: new Float32Array(n * stride), stride, z: new Float64Array(n * ACTIONS), logp: new Float64Array(n), adv: new Float64Array(n), ret: new Float64Array(n), n };
+    let batch: Batch = { obs: new Float32Array(n * stride), stride, z: new Float64Array(n * this.A), logp: new Float64Array(n), adv: new Float64Array(n), ret: new Float64Array(n), n };
     let at = 0;
     for (const r of rollouts) {
       batch.obs.set(r.obs, at * stride);
-      batch.z.set(r.z, at * ACTIONS);
+      batch.z.set(r.z, at * this.A);
       batch.logp.set(r.logp, at);
       batch.adv.set(r.adv, at);
       batch.ret.set(r.ret, at);
@@ -849,11 +862,11 @@ export class Ppo {
       idx[j] = t;
     }
     const keep = idx.subarray(0, cap).sort();
-    const out: Batch = { obs: new Float32Array(cap * b.stride), stride: b.stride, z: new Float64Array(cap * ACTIONS), logp: new Float64Array(cap), adv: new Float64Array(cap), ret: new Float64Array(cap), n: cap };
+    const out: Batch = { obs: new Float32Array(cap * b.stride), stride: b.stride, z: new Float64Array(cap * this.A), logp: new Float64Array(cap), adv: new Float64Array(cap), ret: new Float64Array(cap), n: cap };
     for (let k = 0; k < cap; k++) {
       const i = keep[k]!;
       out.obs.set(b.obs.subarray(i * b.stride, (i + 1) * b.stride), k * b.stride);
-      out.z.set(b.z.subarray(i * ACTIONS, (i + 1) * ACTIONS), k * ACTIONS);
+      out.z.set(b.z.subarray(i * this.A, (i + 1) * this.A), k * this.A);
       out.logp[k] = b.logp[i]!;
       out.adv[k] = b.adv[i]!;
       out.ret[k] = b.ret[i]!;
@@ -890,16 +903,17 @@ export class Ppo {
 
   // Policy loss of sample i after a forward of `net`: writes d(loss)/d(outputs) to dOut, adds the std gradient; false when the sample is clipped (no gradient).
   private policyLoss(b: Batch, i: number, net: Mlp, dOut: Float64Array, gStd: Float64Array): boolean {
-    for (let a = 0; a < ACTIONS; a++) this.sd[a] = Math.exp(this.logStd[a]!);
+    for (let a = 0; a < this.A; a++) this.sd[a] = Math.exp(this.logStd[a]!);
     return this.lossAt(b, i, net.acts[net.sizes.length - 1]!, 0, dOut, 0, gStd);
   }
 
   // The same for outputs u that start at uOff, with d(loss)/d(outputs) written at dOff. this.sd holds exp(logStd).
   private lossAt(b: Batch, i: number, u: Float64Array, uOff: number, dOut: Float64Array, dOff: number, gStd: Float64Array): boolean {
     const o = this.options;
+    const na = this.A;
     let lp = 0;
-    for (let a = 0; a < ACTIONS; a++) {
-      const eps = (b.z[i * ACTIONS + a]! - u[uOff + a]!) / this.sd[a]!;
+    for (let a = 0; a < na; a++) {
+      const eps = (b.z[i * na + a]! - u[uOff + a]!) / this.sd[a]!;
       lp += -0.5 * eps * eps - this.logStd[a]! - 0.5 * LOG_2PI;
     }
     const ratio = Math.exp(lp - b.logp[i]!);
@@ -912,9 +926,9 @@ export class Ppo {
     }
     const dLp = clipped ? 0 : -ratio * A; // d(loss)/d(log prob), loss = -min(r A, clip(r) A)
     dOut.fill(0, dOff, dOff + this.outSize);
-    for (let a = 0; a < ACTIONS; a++) {
+    for (let a = 0; a < na; a++) {
       const sd = this.sd[a]!;
-      const eps = (b.z[i * ACTIONS + a]! - u[uOff + a]!) / sd;
+      const eps = (b.z[i * na + a]! - u[uOff + a]!) / sd;
       dOut[dOff + a] = (dLp * eps) / sd;
       gStd[a] += dLp * (eps * eps - 1) - o.entropy;
     }
@@ -926,7 +940,7 @@ export class Ppo {
     const pol = this.batchPol!;
     const crit = this.batchCrit!;
     const m = end - start;
-    for (let a = 0; a < ACTIONS; a++) this.sd[a] = Math.exp(this.logStd[a]!);
+    for (let a = 0; a < this.A; a++) this.sd[a] = Math.exp(this.logStd[a]!);
     pol.forward(this.theta, b.obs, b.stride, sp, order, start, m);
     if (critHere) crit.forward(cp, b.obs, b.stride, sp, order, start, m);
     const u = pol.out;
@@ -945,7 +959,7 @@ export class Ppo {
   private update(b: Batch): void {
     const o = this.options;
     const gPol = new Float64Array(this.theta.length);
-    const gStd = new Float64Array(ACTIONS);
+    const gStd = new Float64Array(this.A);
     const gCrit = new Float64Array(this.critic.length);
     const dOut = new Float64Array(this.policyNet.sizes[this.policyNet.sizes.length - 1]!);
     const dOut2 = new Float64Array(dOut.length);
@@ -963,7 +977,7 @@ export class Ppo {
     let sparse: SparseRows | null = null; // the nonzero inputs, found once for the epochs
     if (o.batchedUpdate !== false) {
       const cap = Math.min(b.n, o.minibatch);
-      this.batchPol = new MlpBatch(this.policyNet.sizes, ACTIONS, cap);
+      this.batchPol = new MlpBatch(this.policyNet.sizes, this.A, cap);
       this.batchCrit = new MlpBatch(this.criticNet.sizes, 1, cap);
       sparse = new SparseRows(b.obs, b.n, b.stride);
     }
@@ -1060,7 +1074,7 @@ export class Ppo {
           this.critic.set(this.criticN);
           this.rescaleOutput(this.critic, 0, 1, -mu / sdR, 1 / sdR); // normalised -> raw: out * sd + mu
         }
-        for (let a = 0; a < ACTIONS; a++) this.logStd[a] = Math.min(LOG_STD_RANGE[1], Math.max(o.logStdMin ?? LOG_STD_RANGE[0], this.logStd[a]!));
+        for (let a = 0; a < this.A; a++) this.logStd[a] = Math.min(LOG_STD_RANGE[1], Math.max(o.logStdMin ?? LOG_STD_RANGE[0], this.logStd[a]!));
       }
     }
     if (off) {
