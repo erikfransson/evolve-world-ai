@@ -14,7 +14,7 @@ describe("aggrProbe target energies", () => {
   });
 
   it("changes what the targets look like and so the sensor script's choices", () => {
-    const at = (low: number, full: number) => runProbe(SCRIPTS["sensor-selective"]!, aggrSetup({ id: "x", low, full, moving: false }, undefined), seeds).metrics;
+    const at = (low: number, full: number) => runProbe(SCRIPTS["sensor-selective"]!, aggrSetup({ low, full, moving: false }, undefined), seeds).metrics;
     expect(at(22, 150).selectivity.mean).toBeGreaterThan(0.3); // seen 0.36 against 0.95, the script cuts at 0.65
     expect(at(60, 70).selectivity.mean).toBeLessThan(0.1); // both sides of the cut look alike
   });

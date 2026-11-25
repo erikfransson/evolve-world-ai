@@ -85,7 +85,7 @@ export function pairedSelectivity(a: readonly AggrRow[], b: readonly AggrRow[], 
 
 const survivalDiff = (a: GenomeResult, b: GenomeResult, id: string, metric: "survival" | "zeroFood"): Ci => tInterval(a.envs[id]![metric].map((v, s) => v - b.envs[id]![metric][s]!));
 
-export function aggrSetup(c: (typeof AGGR_CONFIGS)[number], movers: AggrSetup["movers"]): AggrSetup {
+export function aggrSetup(c: { low: number; full: number; moving: boolean }, movers: AggrSetup["movers"]): AggrSetup {
   return { ...AGGR_DEFAULTS, lowEnergy: c.low, fullEnergy: c.full, ...(c.moving ? { movers } : {}) };
 }
 
