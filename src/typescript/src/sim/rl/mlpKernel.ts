@@ -39,6 +39,11 @@ export class MlpKernel {
     }
   }
 
+  // Frees every block (the memory keeps its size and old contents), so the instance can be used again.
+  reset(): void {
+    this.top = 0;
+  }
+
   // The memory's buffer; it is replaced (every view goes stale) when an alloc grows the memory.
   get buffer(): ArrayBuffer {
     return this.x.mem.buffer;

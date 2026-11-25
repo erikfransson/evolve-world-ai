@@ -1,7 +1,7 @@
 import { layerSizes, randomGenome } from "../../src/typescript/src/sim/brain.ts";
 import { layoutConfig, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import { envById } from "../../src/typescript/src/sim/rl/envs.ts";
-import { MlpBatch, SparseRows } from "../../src/typescript/src/sim/rl/mlpBatch.ts";
+import { MlpBatch, MlpForward, SparseRows } from "../../src/typescript/src/sim/rl/mlpBatch.ts";
 import { Mlp, Ppo } from "../../src/typescript/src/sim/rl/ppo.ts";
 import type { PpoOptions } from "../../src/typescript/src/sim/rl/ppo.ts";
 import { createRng } from "../../src/typescript/src/sim/rng.ts";
@@ -72,6 +72,37 @@ describe("MlpBatch", () => {
     check([20, 12, 12, 4], 2, 4, true, 3);
     check([20, 12, 12, 4], 2, 3, true, 4);
     check([9, 7, 5, 3], 3, 6, false, 5); // odd widths hit the row remainders
+  });
+});
+
+describe("MlpForward", () => {
+  afterEach(() => setWasmDisabled(false));
+  // The rollout's kernel forward against Mlp.forward on every row, bit for bit: policy nets (turn and thrust, all outputs), critic, a net without hidden layer.
+  it("matches Mlp.forward bit for bit, over several runs of different row counts and on a reused kernel", () => {
+    for (const [sizes, used, seed] of [[[20, 12, 12, 4], 2, 1], [[20, 12, 12, 4], 4, 2], [[21, 32, 1], 1, 3], [[9, 5], 3, 4], [[8, 7, 3], 3, 5]] as [number[], number, number][]) {
+      const rng = createRng(seed);
+      const params = Float32Array.from(randomGenome(sizes, rng));
+      const nIn = sizes[0]!;
+      const obs = new Float32Array(40 * (nIn + 1));
+      for (let k = 0; k < obs.length; k++) obs[k] = rng.next() < 0.3 ? rng.next() * 2 - 1 : rng.next() < 0.1 ? 1 : 0;
+      obs[0] = -0; // a signed zero input is skipped as in the JS loop
+      const net = new Mlp(sizes, used);
+      const f = MlpForward.create(sizes, used, params, 9)!;
+      expect(f).not.toBeNull();
+      let r0 = 0;
+      for (const m of [9, 1, 0, 5]) {
+        for (let r = 0; r < m; r++) expect(f.add(obs, (r0 + r) * (nIn + 1))).toBe(r);
+        f.run();
+        for (let r = 0; r < m; r++) expect(bits(f.out.subarray(r * f.outStride, r * f.outStride + used))).toBe(bits(net.forward(params, obs, (r0 + r) * (nIn + 1)).subarray(0, used)));
+        r0 += m;
+      }
+      expect(() => { for (let r = 0; r < 10; r++) f.add(obs, 0); }).toThrow(RangeError);
+      f.release(); // the next shape reuses this kernel and its stale memory
+    }
+  });
+  it("is null without WebAssembly", () => {
+    setWasmDisabled(true);
+    expect(MlpForward.create([4, 2], 2, new Float32Array(10), 1)).toBeNull();
   });
 });
 
