@@ -12,7 +12,7 @@ import { genomeLength, layerSizes } from "./sim/brain.ts";
 import { fail, finiteNumber, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import { OUT_THRUST, OUT_TURN } from "./sim/sensors.ts";
 import type { PlanView } from "./sim/sensors.ts";
-import { layoutConfig, poolLearner, randomLearner, runEpisode } from "./sim/rl/env.ts";
+import { layoutConfig, poolLearner, randomLearner } from "./sim/rl/env.ts";
 import type { EnvSpec, Learner } from "./sim/rl/env.ts";
 import { envById } from "./sim/rl/envs.ts";
 import { Ppo } from "./sim/rl/ppo.ts";
@@ -62,7 +62,11 @@ if (values.from !== "random" && !(founder && pool?.[Number(founder[1])])) fail("
 const startOf = (run: number): Learner => (founder ? poolLearner(env, pool![Number(founder[1])]!) : randomLearner(env, run));
 
 const seeds = heldSeeds(heldCount);
-const perSeed = (learner: Learner): number[] => seeds.map((s) => runEpisode(env, learner, s, pool, library).reward);
+const helpers = createNodeRlPool({ envs: [env], plan: startOf(1).plan, pool, library }, threads); // one pool for baselines, checkpoints and the ES runs
+const perSeed = async (learner: Learner): Promise<number[]> => {
+  helpers.setPlan(learner.plan);
+  return helpers.rewards(seeds.map((seed) => ({ env: 0, genome: learner.genome, seed }))); // task order, so the means sum as before
+};
 
 // A one-ray, one-neuron brain whose outputs are constant: tanh(bias) for turn and thrust (as probes/t3-snr.ts).
 const BIAS_PLAN: PlanView = { rayCount: 1, raySpread: 0, rayLength: 10, hiddenLayers: [1], memoryShort: 0, memoryLong: 0 };
@@ -76,8 +80,9 @@ function constant(world: EnvSpec["world"], turn: number, thrust: number): Learne
 }
 
 const t0 = performance.now();
-const trivial = { still: perSeed(constant(env.world, 0, 0)), straight: perSeed(constant(env.world, 0, 0.999)), circle: perSeed(constant(env.world, 0.5, 0.6)) };
-const randomRows = Array.from({ length: randoms }, (_, k) => perSeed(randomLearner(env, 1000 + k))); // other designs than the runs' starts
+const trivial = { still: await perSeed(constant(env.world, 0, 0)), straight: await perSeed(constant(env.world, 0, 0.999)), circle: await perSeed(constant(env.world, 0.5, 0.6)) };
+const randomRows: number[][] = [];
+for (let k = 0; k < randoms; k++) randomRows.push(await perSeed(randomLearner(env, 1000 + k))); // other designs than the runs' starts
 const randomMean = seeds.map((_, s) => mean(randomRows.map((r) => r[s]!)));
 const bestTrivial = (Object.keys(trivial) as (keyof typeof trivial)[]).reduce((a, b) => (mean(trivial[b]) > mean(trivial[a]) ? b : a));
 const f = (x: number): string => x.toFixed(2);
@@ -88,21 +93,19 @@ console.log(`baselines: random designs ${f(mean(randomMean))}, ${Object.entries(
 async function train(run: number): Promise<{ iters: number[]; curve: number[][] }> {
   const learner = startOf(run);
   const at = Array.from({ length: checks + 1 }, (_, c) => Math.round((c * iters) / checks));
-  const curve = [perSeed(learner)];
+  const curve = [await perSeed(learner)];
   if (values.learner === "es") {
-    const helpers = createNodeRlPool({ envs: [env], plan: learner.plan, pool, library }, threads);
     const trainer = new Trainer(Float32Array.from(learner.genome), { pairs: int("pairs"), sigma, lr }, helpers, 1, int("episodes"), run);
     for (const target of at.slice(1)) {
       while (trainer.iter < target) await trainer.step();
-      curve.push(perSeed({ plan: learner.plan, genome: trainer.theta }));
+      curve.push(await perSeed({ plan: learner.plan, genome: trainer.theta }));
     }
-    helpers.close();
   } else {
     const sizes = layerSizes(layoutConfig(env.world), learner.plan);
     const ppo = new Ppo([env], learner, sizes, { lr: ppoLr, repeat: int("repeat"), everyTick: values["every-tick"], targetKl }, run, pool, library);
     for (const target of at.slice(1)) {
-      while (ppo.iter < target) ppo.step();
-      curve.push(perSeed({ plan: learner.plan, genome: ppo.theta }));
+      while (ppo.iter < target) await ppo.stepWith(helpers);
+      curve.push(await perSeed({ plan: learner.plan, genome: ppo.theta }));
     }
   }
   console.log(`run ${run}: ${curve.map((c) => f(mean(c))).join(" -> ")} (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
@@ -111,6 +114,7 @@ async function train(run: number): Promise<{ iters: number[]; curve: number[][] 
 
 const results: { iters: number[]; curve: number[][] }[] = [];
 for (let run = 1; run <= runs; run++) results.push(await train(run));
+helpers.close();
 const finals = results.map((r) => r.curve[checks]!);
 const starts = results.map((r) => r.curve[0]!);
 const x = results[0]!.iters.map((i) => i / iters);

@@ -62,7 +62,8 @@ export interface RunConfig {
   poisonCost: number; // ES only: reward cost per poison bite, 0 to MAX_POISON_COST
 }
 
-export const DEFAULT_RUN: RunConfig = { method: "es", population: 100, iterations: 5000, episodes: 1, sigma: 0.08, lr: 0.02, tiles: "auto", bpLr: 0.003, bpEpisodes: 16, poisonCost: DEFAULT_POISON_COST };
+export const TRAINED_BP_LR = 0.0005; // backprop lr for a trained start (TRAIN_TIERS_TRAINED): the default 0.003 can collapse a tuned brain
+export const DEFAULT_RUN: RunConfig = { method: "backprop", population: 100, iterations: 5000, episodes: 1, sigma: 0.08, lr: 0.02, tiles: "auto", bpLr: 0.003, bpEpisodes: 16, poisonCost: DEFAULT_POISON_COST };
 
 const rr = range<RunConfig>;
 const es = (c: RunConfig): boolean => c.method === "es";
@@ -95,7 +96,7 @@ const RUN_SECTIONS: readonly Section<RunConfig>[] = [
   },
 ];
 // The worker's start options for a run form: ES settings, backprop's own, and the ES-only poison cost.
-export const startOptions = (cfg: RunConfig, decay: number) => ({ pairs: Math.round(cfg.population / 2), sigma: cfg.sigma, lr: cfg.lr, decay, episodes: cfg.episodes, iterations: cfg.iterations, backprop: { lr: cfg.bpLr, episodes: cfg.bpEpisodes }, ...(cfg.method === "es" ? { poisonCost: cfg.poisonCost } : {}) });
+export const startOptions = (cfg: RunConfig, decay: number, warmup = 0) => ({ pairs: Math.round(cfg.population / 2), sigma: cfg.sigma, lr: cfg.lr, decay, episodes: cfg.episodes, iterations: cfg.iterations, backprop: { lr: cfg.bpLr, episodes: cfg.bpEpisodes, ...(warmup ? { criticWarmup: warmup } : {}) }, ...(cfg.method === "es" ? { poisonCost: cfg.poisonCost } : {}) });
 
 // The training record of a saved file: the poison cost is named for ES runs, whose held-out scores include it (backprop's do not).
 export const trainingRecord = (r: { envs: string[]; iterations: number; from: string; heldStart: number | null; heldEnd: number | null; poisonCost: number | null }, date: string): CreatureFile["training"] => ({ envs: r.envs, iterations: r.iterations, from: r.from, heldStart: r.heldStart, heldEnd: r.heldEnd, date, ...(r.poisonCost === null ? {} : { poisonCost: r.poisonCost }) });

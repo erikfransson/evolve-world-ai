@@ -8,7 +8,7 @@ import { loadPool } from "./sim/seedPool.ts";
 import { parseFounders } from "./live/founders.ts";
 import type { Founder } from "./live/founders.ts";
 import type { PoolEntry } from "./sim/seedPool.ts";
-import { layoutConfig, libraryFits, poolLearner } from "./sim/rl/env.ts";
+import { TRAINED_START_WARMUP, layoutConfig, libraryFits, poolLearner } from "./sim/rl/env.ts";
 import type { EnvSpec, Learner, Rivals } from "./sim/rl/env.ts";
 import { ENVS, RECOMMENDED_MIX } from "./sim/rl/envs.ts";
 import { KINDS, MAX_FILE_BYTES, creatureFile, fileLearner, parseCreatureFile } from "./sim/rl/creatureFile.ts";
@@ -22,7 +22,7 @@ import { energyBudget, f1, renderEnergy } from "./ui/energyCard.ts";
 import type { RlInMessage, RlIteration, RlOutMessage, TrainMethod } from "./worker/rlProtocol.ts";
 import { ARENA_HELD_SEEDS } from "./worker/rlProtocol.ts";
 import { BrainReplay } from "./ui/arenaBrain.ts";
-import { DEFAULT_DESIGN, DEFAULT_RUN, DESIGN_FORM, RUN_FORM, designPlan, planDesign, startOptions, trainingRecord } from "./ui/arenaForm.ts";
+import { DEFAULT_DESIGN, DEFAULT_RUN, DESIGN_FORM, RUN_FORM, TRAINED_BP_LR, designPlan, planDesign, startOptions, trainingRecord } from "./ui/arenaForm.ts";
 import { ARENA_KIND, bestFounder, change, customEnv, envsForKind, kindRejection, planSummary } from "./ui/arenaPick.ts";
 import { FAVOURITES_KEY, addFavourite, loadFavourites, loadSpeed, removeFavourite, saveSpeed } from "./ui/arenaStore.ts";
 import { drawCreaturePreview } from "./ui/creaturePreview.ts";
@@ -169,8 +169,10 @@ let previewOnScreen = true;
 const previewBrainView = new BrainView($<HTMLCanvasElement>("previewBrain"));
 const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 const PREVIEW_FRAME_MS = 33; // about 30 fps
+const BRAIN_EVERY = 2; // the network view is the costly part of a preview frame and its pulses are slow, so it redraws every 2nd frame
+let previewFrames = 0;
 
-function paintPreview(): void {
+function paintPreview(withBrain = true): void {
   const scene = previewScene;
   if (!scene) return;
   const paint = (id: string, draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void): void => {
@@ -184,6 +186,7 @@ function paintPreview(): void {
     draw(ctx, w, h);
   };
   paint("previewView", (ctx, w, h) => drawCreaturePreview(ctx, scene, w, h));
+  if (!withBrain) return;
   const box = $<HTMLCanvasElement>("previewBrain");
   previewBrainView.zoom = Math.min(2.2, Math.max(0.6, Math.min(box.clientWidth / 340, box.clientHeight / 220))); // the network follows the size of its box
   previewBrainView.draw(scene.creature.brain, true, scene.layout);
@@ -195,7 +198,7 @@ function previewTick(now: number): void {
   if (now - previewLast >= PREVIEW_FRAME_MS) {
     previewScene?.step(Math.min(0.1, (now - (previewLast || now - PREVIEW_FRAME_MS)) / 1000));
     previewLast = now;
-    paintPreview();
+    paintPreview(previewFrames++ % BRAIN_EVERY === 0);
   }
   previewRaf = requestAnimationFrame(previewTick);
 }
@@ -518,7 +521,7 @@ function begin(): void {
   if (typeof start === "string" || envs.length === 0) return;
   const cfg = runForm.read();
   const layouts = layoutsPerEnv(cfg.tiles, envs.length);
-  const options = startOptions(cfg, DECAY);
+  const options = startOptions(cfg, DECAY, source() === "design" ? 0 : TRAINED_START_WARMUP);
   const seed = Math.floor(Math.random() * 0x7fffffff);
   run = { kind: kind(), method: cfg.method, envs, plan: { ...start.learner.plan, hiddenLayers: start.learner.plan.hiddenLayers.slice() }, from: start.from, iterations: options.iterations, its: [], poisonCost: options.poisonCost ?? null, startHeld: null, startPerEnv: null, latest: null, nextEnvs: null };
   worker?.terminate();
@@ -742,6 +745,7 @@ $("saved").addEventListener("change", showStart);
 designForm.init($<HTMLFormElement>("setup"), showStart);
 runForm.init($<HTMLFormElement>("setup"), () => render());
 document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", showStart));
+document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", () => runForm.fill({ ...runForm.read(), bpLr: source() === "design" ? DEFAULT_RUN.bpLr : TRAINED_BP_LR }))); // a trained start gets the low backprop rate
 $("customBox").addEventListener("input", showCustom);
 $("customBox").addEventListener("change", showCustom);
 $("addRival").addEventListener("click", () => {
@@ -796,6 +800,21 @@ function showTab(id: string): void {
 }
 tabs.forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab!)));
 showTab("settings");
+
+// Page sections: RL training, and Self-play, which loads on first use so the training page starts as before.
+const modes = document.querySelectorAll<HTMLButtonElement>(".mode-tabs [data-mode]");
+let selfPlay: Promise<{ show(): void }> | undefined;
+function showMode(id: string): void {
+  for (const t of modes) {
+    const on = t.dataset.mode === id;
+    t.setAttribute("aria-selected", String(on));
+    $(t.dataset.mode!).hidden = !on;
+  }
+  if (id !== "spPage") return;
+  if (selfPlay) void selfPlay.then((s) => s.show());
+  else selfPlay = import("./ui/selfplayTab.ts").then((m) => m.initSelfPlayTab({ pool: POOL_URL, founders: FOUNDERS_URL, library: LIBRARY_URL }, fillSaved));
+}
+modes.forEach((t) => t.addEventListener("click", () => showMode(t.dataset.mode!)));
 
 initTooltips($("tooltip"));
 bindGentle($<HTMLInputElement>("gentle"), (on) => send({ type: "gentle", on }));

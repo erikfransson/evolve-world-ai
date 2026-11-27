@@ -52,6 +52,16 @@ describe("RlPool", () => {
     expect(await pool.rewards(tasks)).toEqual(serialRewards);
   });
 
+  it("gives the serial rewards in task order across many batches and after a plan change", async () => {
+    const many = Array.from({ length: 5 }, () => tasks).flat(); // 90 tasks over 2 helpers
+    const pool = new RlPool([scrambledPort(), scrambledPort()], setup);
+    expect(await pool.rewards(many)).toEqual(many.map((t) => scoreLearner(envs[t.env]!, { plan: learner.plan, genome: t.genome }, [t.seed], null, library).reward));
+    const other = randomLearner(envs[0]!, 9);
+    pool.setPlan(other.plan);
+    const mine = [11, 12, 13].map((seed) => ({ env: 0, genome: other.genome, seed }));
+    expect(await pool.rewards(mine)).toEqual(mine.map((t) => scoreLearner(envs[0]!, other, [t.seed], null, library).reward));
+  });
+
   it("gives the serial rewards from worker_threads", async () => {
     const pool = createNodeRlPool(setup, 3);
     try {

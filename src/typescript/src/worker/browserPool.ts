@@ -10,6 +10,8 @@ import type { DutyController } from "./pacer.ts";
 import { ThinkPool } from "./ecoPool.ts";
 import type { HelperIn, HelperOut } from "./ecoPool.ts";
 import type { Port } from "./port.ts";
+import { LeaguePoolImpl, inlineLeaguePort } from "./leaguePoolCore.ts";
+import type { LeagueIn, LeagueOut, LeaguePool } from "./leaguePoolCore.ts";
 import { RlPool, inlineRlPort } from "./rlPool.ts";
 import type { RlDone, RlJob, RlSetup } from "./rlPool.ts";
 
@@ -136,4 +138,17 @@ export function createBrowserRlPool(setup: RlSetup, threads = defaultThreads(nav
     }
   }
   return new RlPool(ports, setup);
+}
+
+// Pool of nested league helper workers for the Self-play tab, or the worker's own thread when one is wanted or nested workers cannot be spawned or loaded.
+export function createBrowserLeaguePool(threads: number): LeaguePool {
+  let ports = [inlineLeaguePort()];
+  if (threads > 1 && typeof Worker !== "undefined") {
+    try {
+      ports = browserPorts<LeagueIn, LeagueOut>(threads, () => new Worker(new URL("./leagueHelperWorker.ts", import.meta.url), { type: "module" }), "league helper");
+    } catch (error) {
+      console.warn("Nested workers unavailable, running serially:", error);
+    }
+  }
+  return new LeaguePoolImpl(ports);
 }

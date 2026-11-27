@@ -37,7 +37,7 @@ details.more > summary { color: var(--text); font-weight: 500; font-size: 0.85re
 /* stage: run bar, graph (or the creature preview before a run), replay tiles */
 .arena-stage { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.8rem; scrollbar-width: thin; scrollbar-color: var(--border-hi) transparent; padding-right: 0.2rem; }
 .arena-stage > * { flex: none; }
-.runbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 1rem; padding: 0.6rem 0.75rem 0.6rem 0.9rem; background: color-mix(in srgb, var(--card) 94%, transparent); border: 1px solid var(--border); border-radius: 12px; backdrop-filter: blur(6px); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
+.runbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 1rem; padding: 0.6rem 0.75rem 0.6rem 0.9rem; background: color-mix(in srgb, var(--card) 94%, transparent); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
 .phase { flex: none; display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.25rem 0.75rem 0.25rem 0.6rem; border-radius: 999px; border: 1px solid var(--border-hi); color: var(--muted); font-size: 0.78rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .phase::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: currentColor; }
 .phase.training { color: var(--accent); border-color: var(--accent-dim); background: rgba(61, 220, 151, 0.08); }
@@ -63,6 +63,7 @@ details.more > summary { color: var(--text); font-weight: 500; font-size: 0.85re
 /* graph card: the held-out headline, KPIs, the chart and saving */
 .graph-card { gap: 0.55rem; padding: 0.85rem 1rem 0.8rem; background: radial-gradient(120% 90% at 85% 0%, rgba(61, 220, 151, 0.07), transparent 60%), var(--card); }
 .graph-card[hidden] { display: none; }
+#spIdle[hidden], .sp-league[hidden] { display: none; } /* .card sets display: flex, which beats the hidden attribute */
 .graph-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 0.8rem 1.5rem; flex-wrap: wrap; }
 .headline { display: grid; grid-template-columns: auto 1fr; grid-template-areas: "label label" "value sub"; align-items: baseline; gap: 0.1rem 0.8rem; }
 .headline-label { grid-area: label; display: inline-flex; align-items: center; gap: 0.3rem; color: var(--accent); font-size: 0.7rem; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; }
@@ -290,3 +291,48 @@ fieldset.tab-off { display: none; }
 .env-card-body .chips span { padding: 0 0.4rem; font-size: 0.64rem; }
 .gallery .mini { white-space: nowrap; }
 .custom-card { padding-top: 0.55rem; padding-bottom: 0.55rem; }
+
+/* page sections: RL training and Self-play */
+.mode-tabs { flex: none; align-self: center; display: flex; gap: 2px; padding: 3px; margin-top: 0.6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; }
+.mode-tabs button { padding: 0.35rem 1.1rem; background: transparent; border: 0; color: var(--muted); font-weight: 600; font-size: 0.85rem; white-space: nowrap; }
+.mode-tabs button:hover { color: var(--text); }
+.mode-tabs button[aria-selected="true"] { background: var(--card-hi); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-dim); }
+.layout[hidden] { display: none; }
+
+/* Self-play tab */
+#spSetup { display: flex; flex-direction: column; gap: 0.8rem; }
+#spCreature { gap: 0.8rem; }
+.sp-regimes { display: flex; flex-direction: column; gap: 0.25rem; }
+.sp-regime { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0.1rem 0.6rem; padding: 0.3rem 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.sp-regime:hover { border-color: var(--accent-dim); }
+.sp-regime:has(input:checked) { border-color: var(--accent); background: var(--card-hi); box-shadow: inset 3px 0 0 var(--accent); }
+.sp-regime input { margin-top: 0.2rem; accent-color: var(--accent); }
+.sp-regime b { font-weight: 600; font-size: 0.82rem; }
+.sp-regime small { grid-column: 2; color: var(--muted); font-size: 0.72rem; line-height: 1.3; }
+#spNote { padding: 0 0.2rem; }
+.sp-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem 1rem; }
+.sp-chart { margin: 0; display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.sp-chart figcaption { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.78rem; font-weight: 600; color: var(--text); }
+.sp-chart canvas { display: block; width: 100%; aspect-ratio: 16 / 9; }
+.sp-league-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 0.8rem 1.4rem; align-items: start; }
+.sp-sub { margin: 0.1rem 0 0.3rem; font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+.sp-bars { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.7rem; }
+.sp-bar-row { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) 2.6rem; align-items: center; gap: 0.5rem; font-size: 0.78rem; color: var(--muted); }
+.sp-bar-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-bar-row .val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.sp-bar-row .bar { height: 0.45rem; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
+.sp-bar-row .bar i { display: block; height: 100%; border-radius: 999px; background: #7dd3fc; }
+.sp-env-bars .sp-bar-row { grid-template-columns: 8.5rem minmax(0, 1fr) 2.6rem; }
+.sp-env-bars .sp-bar-row .bar i { background: var(--accent); }
+.sp-env-bars .sp-bar-row.weak .bar i { background: #e0a23c; }
+.sp-held { margin-top: 0.6rem; }
+.sp-held[hidden], .sp-settled[hidden], .sp-hint[hidden] { display: none; }
+.sp-settled, .sp-hint { margin: 0 0 0.5rem; padding: 0.45rem 0.7rem; border-radius: 8px; font-size: 0.82rem; line-height: 1.35; background: var(--card-hi); border: 1px solid var(--border); }
+.sp-settled { border-left: 3px solid var(--accent); color: var(--text); font-weight: 600; }
+.sp-hint { border-left: 3px solid #e0a23c; color: var(--muted); }
+.headline-value .se { margin-left: 0.5rem; font-size: 1.1rem; font-weight: 600; color: var(--muted); text-shadow: none; }
+#spStandings td:nth-child(2), #spStandings th:nth-child(2) { text-align: left; color: var(--muted); }
+@media (max-width: 900px) {
+  .sp-charts, .sp-league-body { grid-template-columns: minmax(0, 1fr); }
+}
+.preset-desc[hidden] { display: none; }

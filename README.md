@@ -46,6 +46,8 @@
   * `src/sim/rl/` RL environments, evolution strategies learner and creature library. `src/rlTrain.ts` and `src/rlBench.ts` are its command-line entry points
   * `src/worker/` simulation workers and helpers; `renderWorker.ts` draws the Ecosystem on an OffscreenCanvas, fed snapshots by the simulation worker. It is on where the browser supports it, and the page draws instead when it is not (or with `?offscreen=0`)
   * `src/worker/mapWorker.ts` builds a map (ground, rock) off the main thread for the pages
+  * Self-play (T11): `src/sim/rl/selfplayCore.ts` is the round loop (`src/selfPlay.ts` is its command line), `src/worker/selfPlayRun.ts` and `selfPlayWorker.ts` run it for the Arena's Self-play tab (`src/ui/selfplayTab.ts`), with a held-out check against the Live founders (`src/sim/rl/heldScore.ts`)
+  * Self-play tools: `src/t11Bench.ts` (fixed benchmark of a learner), `src/t11Panel.ts` (standing overfit panel), `src/aggrBench.ts` (aggression probe), `src/avgLearners.ts` (checkpoint averaging)
   * `src/ui/landing/` the landing page cards (Live World, Ecosystem, Trials, Arena) and live stats
   * `scripts/` build and maintenance scripts (WASM assembly, coverage badge, `pickFounders.ts`, the Live map file and ground pictures: `buildMapAsset.ts`, `buildMapImage.ts`); `scripts/landing/` holds the landing image sources (`mapshot` with `buildLandingMap.ts` for the Live card picture, and `og.html` for a manual 1200 x 630 screenshot into `public/og.jpg`)
   * `src/trials.ts`, `src/ecosystem.ts`, `src/landing.ts`, `src/arena.ts`, `src/live.ts` one entry script per page; `predators/index.html` only redirects old Great Hunt links to the landing page
