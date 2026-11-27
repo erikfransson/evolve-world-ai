@@ -36,11 +36,11 @@ export interface CrowdPolicy {
   criticHidden: number;
 }
 
-// The survival reward of t11-design §5, per body: perMinute per minute lived, at the end endEnergy x min(1, energy / endEnergyScale)
+// The self-play survival reward, per body: perMinute per minute lived, at the end endEnergy x min(1, energy / endEnergyScale)
 // for a survivor, minus poisonCost per poison bite (training only), and plus food per food bite (a shaped term, 0 by default).
 // energyPotential k adds the potential-based shaping gamma x k x E' - k x E per tick (E the body's energy, 0 once dead), which leaves the
 // optimal policy unchanged and credits eating and burning at once instead of at a death beyond the horizon. That optimum is still the
-// short horizon's (brake when low, E1c), so energyReward k instead adds k x (E' - E) per tick, a net-energy reward that is not invariant.
+// short horizon's (brake when low), so energyReward k instead adds k x (E' - E) per tick, a net-energy reward that is not invariant.
 export interface SurvivalReward {
   perMinute: number;
   food?: number;
@@ -64,8 +64,8 @@ export interface CrowdTask {
   bootstrap?: boolean; // a body alive at the time cap ends on V(s_T) instead of 0 (true by default; only a death is terminal)
 }
 
-// gamma 0.9997 per tick: a 110 s horizon (t11-design §5). At repeat 3, lambda 0.995 per decision halves after about 138 decisions (13.8 s),
-// and with gamma about 11.7 s (0.95 would cut it to 1.3 s, red team item 1); E1 may ablate it.
+// gamma 0.9997 per tick: a 110 s horizon, long enough to see starvation. At repeat 3, lambda 0.995 per decision halves after about 138 decisions (13.8 s),
+// and with gamma about 11.7 s (0.95 would cut it to 1.3 s).
 export const CROWD_DEFAULTS = { repeat: 3, gamma: 0.9997, lambda: 0.995 } as const;
 
 // One body's samples, as Ppo takes them (reward is the body's return, the sum of rewards), plus what tests and diagnostics read.
@@ -360,7 +360,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
 }
 
 // The share of (a body, b body) pairs, a body of group a and one of group b in this world, where the a body outlived the b body (ties,
-// both alive at the stop included, count half), and the pair count; the payoff the league keeps (t11-design §3). Same group: distinct pairs.
+// both alive at the stop included, count half), and the pair count; the payoff the league keeps. Same group: distinct pairs.
 export function outlivedShare(outcomes: readonly BodyOutcome[], a: number, b: number): { share: number; pairs: number } {
   let won = 0;
   let pairs = 0;

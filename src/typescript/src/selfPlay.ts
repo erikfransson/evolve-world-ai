@@ -1,4 +1,4 @@
-// T11 self-play training (t11-design.md): parameter-shared PPO on crowd worlds drawn from a league. One round draws --worlds worlds
+// T11 self-play training: parameter-shared PPO on crowd worlds drawn from a league. One round draws --worlds worlds
 // (regime from --regimes, opponents from the league), plays them, runs one Ppo.learn on every main body's samples, records the bodies'
 // lives in the league's payoff table and counts one main update (a frozen main snapshot every --snapshot-every updates).
 // Usage: node src/selfPlay.ts [--from founder:grazer | file:PATH | pool:N | design:ID] [--rounds 200] [--worlds 4] [--seed 1] [--regimes plains,famine,brawl]
@@ -10,7 +10,7 @@
 // --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
 // as a second group whose samples are dropped, so the world, its end and the payoff rows are those of the shared run.
 // --every-tick 1 (default) has the main act every tick on fresh input with only the sampled noise held, as frozen members, t11Bench and Live act;
-// 0 holds the whole sampled action for 3 ticks (the first E1 runs). --food-reward W adds W per food bite to the survival reward (0 by default).
+// 0 holds the whole sampled action for 3 ticks (as the first self-play runs did). --food-reward W adds W per food bite to the survival reward (0 by default).
 // --energy-shaping K adds potential shaping on energy, K x the survival minutes the energy buys a still body (K x perMinute / (60 x STILL_UPKEEP) per unit).
 // --energy-reward K adds K x that per unit x (E' - E) per tick instead, a net-energy reward without the potential's holding tax. --poison-cost C is the reward cost per poison bite (0.15). --kill-reward W adds W per kill (0 by default).
 // --end-bootstrap off: a body alive at the time cap ends on 0 instead of the critic's V(s_T) (as the single-env path); --critic-time off: the critic does not see the time left

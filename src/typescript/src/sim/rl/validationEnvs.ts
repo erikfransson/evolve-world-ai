@@ -5,7 +5,7 @@ import type { Layout } from "./layouts.ts";
 import { HELD_BASE } from "./trainer.ts";
 import type { BatteryEnv } from "./transfer.ts";
 
-// A procedural family of Founders-like envs (S/camp O3 P1) so that the Founders envs can stay a test: each draw has Live's rules, a random mix of
+// A procedural family of Founders-like envs so that the Founders envs can stay a test: each draw has Live's rules, a random mix of
 // 1 to 3 Live founders as rivals (4 to 18 bodies), a random size, food density, poison share, regrowth and layout (scattered with a random start,
 // one patch, or islands). Env k of the family is a function of k alone, and its episodes use their own seed block.
 

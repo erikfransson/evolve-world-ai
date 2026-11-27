@@ -16,7 +16,7 @@ const config = configFor(draw("plains", 1));
 const dir = mkdtempSync(join(tmpdir(), "sight-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-// O10's case: 8 rays over 2 rad grow to 16 over 2 x 15/7 rad, old rays become rays 4..11
+// 8 rays over 2 rad grow to 16 over 2 x 15/7 rad, old rays become rays 4..11
 const SPREAD16 = (2 * 15) / 7;
 const base = (rays = 8, spread = 2, memory = 1, hidden = [16]): Learner => {
   const plan = { rayCount: rays, raySpread: spread, rayLength: 120, hiddenLayers: hidden, memoryShort: memory, memoryLong: memory };

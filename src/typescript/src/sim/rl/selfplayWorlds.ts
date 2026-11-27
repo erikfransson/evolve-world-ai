@@ -4,7 +4,6 @@ import type { CastMember, ItemSpot } from "../ecosystem.ts";
 import { itemsPerDensity } from "../config.ts";
 import { MAP_DENSITY_MAX } from "../terrain.ts";
 import { createRng, deriveSeed } from "../rng.ts";
-import { planUpkeep } from "../sensors.ts";
 import { speciesList } from "../species.ts";
 import { HIT_FOOD, HIT_POISON } from "../types.ts";
 import { SenseKernels } from "../wasm/senseKernels.ts";
@@ -12,7 +11,7 @@ import { BLANK_ENV, charger, envConfig } from "./env.ts";
 import type { Learner } from "./env.ts";
 import type { CrowdGroup, CrowdWorld } from "./crowdRollout.ts";
 
-// T11 self-play worlds (design: t11-design.md section 4): eight regimes, each a Live-rules world with food drawn as a scarcity ratio,
+// T11 self-play worlds: eight regimes, each a Live-rules world with food drawn as a scarcity ratio,
 // an episode length and a start energy chosen so that a body that does not eat dies. Everything here is a function of (regime, seed).
 
 export const REGIMES = ["plains", "hub", "raid", "famine", "blight", "mire", "season", "brawl"] as const;
@@ -127,7 +126,6 @@ const SPECS: Record<Regime, Spec> = {
   roam: { crowd: [12, 20], seconds: [150, 180], area: [20_000, 30_000], rho: [RHO_ROAM[0], RHO_ROAM[1]], startShare: 0.92, poisonPerFood: [0.05, 0.15], mode: "clusters", energyShare: [0.36, 0.44], roam: true },
 };
 
-export const SPEC_OF = (r: Regime): Readonly<Spec> => SPECS[r];
 export const START_ENERGY_SHARE: [number, number] = [0.34, 0.41]; // E0 = T x share x STILL_UPKEEP, so a still body dies at 0.33 to 0.42 T
 
 const CLEAR_SCALE = [1, 1, 0.7, 0.5, 0.3, 0.15, 0]; // search: clearance factor per attempt, the last needs only the start radius
@@ -396,9 +394,6 @@ export function playWorld(w: WorldDraw, bodies: readonly Learner[], kernels?: Se
 }
 
 const mean = (a: readonly number[]): number => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
-
-// Upkeep per second of a body under the Live rules, to check STILL_UPKEEP against.
-export const upkeepOf = (l: Learner): number => planUpkeep(l.plan, applyPatch(envConfig(BLANK_ENV, 1), { world: {}, eco: {}, creature: LIVE_RULES.creature }));
 
 // Runs the gate for one regime over `seeds`: still and straight bodies (crowds of them, and 2 probes of each among founders) must
 // live under GATE.probeMax of T on average, and founder-only worlds must lose GATE.deadMin to deadMax of their bodies by T.

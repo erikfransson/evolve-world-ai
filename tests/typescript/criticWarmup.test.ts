@@ -84,11 +84,13 @@ describe("Ppo criticWarmup (the Arena's trainer)", () => {
     expect(mid.logStd).toEqual(start.logStd);
     expect(mid.policyAdam.t).toBe(0);
     expect(mid.critic).not.toEqual(start.critic);
-    p.learn(batch(p));
-    expect(p.save().theta).not.toEqual(start.theta);
+    const rollouts = batch(p);
     const q = make({});
-    q.learn(batch(q));
-    expect(q.save().theta).not.toEqual(start.theta);
+    q.load(p.save()); // the same state, without the warm-up
+    p.learn(rollouts);
+    q.learn(rollouts);
+    expect(p.save().theta).not.toEqual(start.theta);
+    expect(p.save()).toEqual(q.save());
   });
 
   it("is a no-op when 0 or unset", () => {
