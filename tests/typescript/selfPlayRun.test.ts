@@ -20,7 +20,6 @@ const grazer = founders.find((f) => f.id === "grazer")!;
 const startOf = (over: Partial<Start> = {}): Start => ({
   type: "start",
   learner: serialiseLearner({ plan: grazer.plan, genome: Float32Array.from(grazer.genome) }),
-  from: "founder grazer",
   settings: { regimes: ["plains"], worlds: 2, crowd: 6, seconds: 6, epochs: 1 },
   leagueFounders: true,
   seed: 1,
@@ -34,11 +33,13 @@ const startOf = (over: Partial<Start> = {}): Start => ({
 });
 const make = (start: Start, out: SelfPlayOut[]): SelfPlayRun => new SelfPlayRun(start, assets, createLeaguePool(1), (m) => out.push(m));
 const types = (out: SelfPlayOut[]): string[] => out.map((m) => m.type);
-// The ready message of a run that is stopped at once.
+// The ready message of a run that is stopped as soon as it is ready.
 async function ready(over: Partial<Start>): Promise<Extract<SelfPlayOut, { type: "ready" }>> {
   const out: SelfPlayOut[] = [];
-  const run = make(startOf({ rounds: 1, heldEvery: 100, ...over }), out);
-  run.stop();
+  const run: SelfPlayRun = new SelfPlayRun(startOf({ rounds: 1, heldEvery: 100, ...over }), assets, createLeaguePool(1), (m) => {
+    out.push(m);
+    if (m.type === "ready") run.stop();
+  });
   await run.run();
   return out[0] as Extract<SelfPlayOut, { type: "ready" }>;
 }
@@ -60,14 +61,14 @@ describe("SelfPlayRun", () => {
     expect(log?.type === "round" && Number.isFinite(log.log.mainLifeShare) && Number.isFinite(log.log.foodPerMin) && log.log.samples > 0).toBe(true);
   }, 240_000);
 
-  it("keeps a best learner only when the held-out survival improves on the best so far", async () => {
+  it("keeps a best learner only when the held-out survival improves on the best so far", async () => { // the second seed block can still reject an improvement
     const out: SelfPlayOut[] = [];
     await make(startOf({ rounds: 4, heldEvery: 1 }), out).run();
     let best = (out[0] as Extract<SelfPlayOut, { type: "ready" }>).held.survival;
     let seen = 0;
     out.forEach((m, i) => {
       if (m.type !== "held") return;
-      expect(m.best).toBe(m.score.survival > best);
+      if (m.best) expect(m.score.survival).toBeGreaterThan(best);
       const next = out[i + 1]!;
       expect(next.type === "learner" && next.which === "best").toBe(m.best);
       if (m.best) best = m.score.survival;
@@ -96,6 +97,14 @@ describe("SelfPlayRun", () => {
     expect(types(out2).slice(-1)).toEqual(["done"]);
     expect(out2.some((m) => m.type === "round")).toBe(false);
   }, 240_000);
+
+  it("ends without the start's check when stopped before the first round", async () => {
+    const out: SelfPlayOut[] = [];
+    const run = make(startOf(), out);
+    run.stop();
+    await run.run();
+    expect(types(out)).toEqual(["learner", "done"]);
+  }, 60_000);
 
   it("holds still while paused and goes on after resume", async () => {
     const out: SelfPlayOut[] = [];
@@ -134,7 +143,7 @@ describe("coreOptions", () => {
     expect(coreOptions({ regimes: ["predation", "plains"], killReward: 0.36 }, 7)).toMatchObject({ regimes: ["plains", "predation"], killReward: 0.36 }); // the extra world types are allowed
   });
 
-  it("the presets are X of E4 and the gentle G8 variant, and sit within the ranges", () => {
+  it("the presets are the recommended and the gentle setting, and sit within the ranges", () => {
     const [rec, gentle] = SELFPLAY_PRESETS;
     expect(rec!.settings).toMatchObject({ lr: 3e-3, epochs: 4, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3, sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 });
     expect(coreOptions({ ...rec!.settings, regimes: [...REGIMES] }, 1)).toMatchObject({ sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 });

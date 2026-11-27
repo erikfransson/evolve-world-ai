@@ -10,15 +10,14 @@ export type SelfPlaySettings = Partial<Pick<CoreOptions, "worlds" | "lr" | "crit
 
 export interface SelfPlayPreset {
   id: string;
-  name: string;
   description: string;
   settings: Omit<SelfPlaySettings, "regimes">;
 }
 
-// "Recommended" is X of docs/rl-notes/t11-selfplay.md (E4: all samples, minibatch 1024, lr decaying to 0.1x over 300 rounds, anchor 0.002); "Gentle" is G8's lr 1e-3, 2 epoch variant that keeps a tuned founder.
+// "Recommended" is the best T11 training setting (all samples, minibatch 1024, lr decaying to 0.1x over 300 rounds, anchor 0.002); "Gentle" (lr 1e-3, 2 epochs) keeps a tuned founder.
 export const SELFPLAY_PRESETS: readonly SelfPlayPreset[] = [
-  { id: "recommended", name: "Recommended", description: "Learning rate 0.003 falling to a tenth over 300 rounds, 4 epochs, food bonus 0.3 and poison cost 0.3, with a pull back toward the start. Learns fastest and holds its gains, but can move a tuned founder away from what it already does well.", settings: { worlds: 4, lr: 3e-3, criticLr: 3e-3, epochs: 4, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3, sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 } },
-  { id: "gentle", name: "Gentle", description: "Learning rate 0.001, 2 epochs. Slower, and keeps a founder close to its level while it adapts.", settings: { worlds: 4, lr: 1e-3, criticLr: 3e-3, epochs: 2, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3 } },
+  { id: "recommended", description: "Learning rate 0.003 falling to a tenth over 300 rounds, 4 epochs, food bonus 0.3 and poison cost 0.3, with a pull back toward the start. Learns fastest and holds its gains, but can move a tuned founder away from what it already does well.", settings: { worlds: 4, lr: 3e-3, criticLr: 3e-3, epochs: 4, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3, sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 } },
+  { id: "gentle", description: "Learning rate 0.001, 2 epochs. Slower, and keeps a founder close to its level while it adapts.", settings: { worlds: 4, lr: 1e-3, criticLr: 3e-3, epochs: 2, gamma: 0.995, lambda: 0.95, foodReward: 0.3, poisonCost: 0.3 } },
 ];
 
 export const HELD_EVERY_DEFAULT = 10; // rounds between held-out checks
@@ -28,14 +27,12 @@ export type SelfPlayIn =
   | {
       type: "start";
       learner: StoredLearner;
-      from: string; // where the creature came from, for the saved file
       settings: SelfPlaySettings;
       leagueFounders: boolean; // the Live founders as frozen league members (needs the founders file)
       seed: number;
       rounds: number; // stops after this many rounds; 0: runs until Stop
       heldEvery: number; // rounds between held-out checks
       heldSeeds: number; // seeds per Founders env
-      threads?: number; // at most this many helper threads, default from the cores
       gentle?: boolean;
       poolUrl: string;
       libraryUrl: string;

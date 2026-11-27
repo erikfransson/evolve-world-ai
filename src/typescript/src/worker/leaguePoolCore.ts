@@ -94,20 +94,34 @@ export interface LeaguePool {
 }
 
 // One world per helper at a time, handed out as helpers free up (worlds differ in length when learners die early).
+// With a fallback, a helper failure before the first result switches to it (the browser could not load nested workers), as RlPool does.
 export class LeaguePoolImpl implements LeaguePool {
   private busy = new Set<LeaguePort>();
   private run: Run | null = null;
   private broken: { error: unknown } | null = null;
   private watchdog: ReturnType<typeof setTimeout> | null = null;
+  private started = false;
+  private genomes: Float32Array[] = []; // the running round's genome table, sent again to a fallback port
 
-  private readonly ports: LeaguePort[];
+  private ports: LeaguePort[];
+  private readonly fallback: (() => LeaguePort) | null;
 
-  constructor(ports: LeaguePort[]) {
+  constructor(ports: LeaguePort[], fallback: (() => LeaguePort) | null = null) {
     this.ports = ports;
+    this.fallback = fallback;
+    this.attach(ports);
+  }
+
+  private attach(ports: LeaguePort[]): void {
     for (const port of ports) {
       port.onMessage((out) => this.handleDone(port, out));
-      port.onError((error) => this.fail(error));
+      port.onError((error) => this.handleError(port, error));
     }
+  }
+
+  private sendRound(port: LeaguePort): void {
+    const copies = this.genomes.map((g) => g.slice()); // a copy per helper, handed over
+    port.post({ type: "round", genomes: copies }, copies.map((g) => g.buffer as ArrayBuffer));
   }
 
   play(jobs: readonly CrowdJob[]): Promise<CrowdResult[]> {
@@ -137,10 +151,8 @@ export class LeaguePoolImpl implements LeaguePool {
         this.run = { jobs: msgs, results: new Array(jobs.length), done: new Array(jobs.length).fill(false), next: 0, remaining: jobs.length, resolve, reject };
       });
       this.arm();
-      for (const port of this.ports) {
-        const copies = genomes.map((g) => g.slice()); // a copy per helper, handed over
-        port.post({ type: "round", genomes: copies }, copies.map((g) => g.buffer as ArrayBuffer));
-      }
+      this.genomes = genomes;
+      for (const port of this.ports) this.sendRound(port);
       this.dispatch();
       return promise;
     } catch (error) {
@@ -166,8 +178,9 @@ export class LeaguePoolImpl implements LeaguePool {
 
   private handleDone(port: LeaguePort, out: LeagueOut): void {
     const r = this.run;
-    if (!r || r.done[out.id]) return;
+    if (!r || r.done[out.id] || !this.ports.includes(port)) return;
     if ("error" in out) return this.fail(new Error(`crowd world failed: ${out.error}`));
+    this.started = true;
     this.busy.delete(port);
     r.results[out.id] = out.result;
     r.done[out.id] = true;
@@ -179,6 +192,22 @@ export class LeaguePoolImpl implements LeaguePool {
       this.arm();
       this.dispatch();
     }
+  }
+
+  private handleError(port: LeaguePort, error: unknown): void {
+    if (!this.ports.includes(port)) return; // a port already replaced
+    if (this.started || this.broken || !this.fallback) return this.fail(error);
+    console.warn("League helpers failed to start, playing serially:", error);
+    for (const p of this.ports) p.terminate();
+    this.started = true; // one fallback only
+    this.ports = [this.fallback()];
+    this.busy.clear();
+    this.attach(this.ports);
+    const r = this.run;
+    if (!r) return;
+    this.sendRound(this.ports[0]!);
+    r.next = 0; // nothing had finished, so every world goes again
+    this.dispatch();
   }
 
   private arm(): void {

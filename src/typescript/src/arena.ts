@@ -22,7 +22,7 @@ import { energyBudget, f1, renderEnergy } from "./ui/energyCard.ts";
 import type { RlInMessage, RlIteration, RlOutMessage, TrainMethod } from "./worker/rlProtocol.ts";
 import { ARENA_HELD_SEEDS } from "./worker/rlProtocol.ts";
 import { BrainReplay } from "./ui/arenaBrain.ts";
-import { DEFAULT_DESIGN, DEFAULT_RUN, DESIGN_FORM, RUN_FORM, TRAINED_BP_LR, designPlan, planDesign, startOptions, trainingRecord } from "./ui/arenaForm.ts";
+import { DEFAULT_DESIGN, DEFAULT_RUN, DESIGN_FORM, RUN_FORM, TRAINED_BP_LR, designPlan, planDesign, startOptions, trainedStart, trainingRecord } from "./ui/arenaForm.ts";
 import { ARENA_KIND, bestFounder, change, customEnv, envsForKind, kindRejection, planSummary } from "./ui/arenaPick.ts";
 import { FAVOURITES_KEY, addFavourite, loadFavourites, loadSpeed, removeFavourite, saveSpeed } from "./ui/arenaStore.ts";
 import { drawCreaturePreview } from "./ui/creaturePreview.ts";
@@ -521,7 +521,7 @@ function begin(): void {
   if (typeof start === "string" || envs.length === 0) return;
   const cfg = runForm.read();
   const layouts = layoutsPerEnv(cfg.tiles, envs.length);
-  const options = startOptions(cfg, DECAY, source() === "design" ? 0 : TRAINED_START_WARMUP);
+  const options = startOptions(cfg, DECAY, trainedStart(source()) ? TRAINED_START_WARMUP : 0);
   const seed = Math.floor(Math.random() * 0x7fffffff);
   run = { kind: kind(), method: cfg.method, envs, plan: { ...start.learner.plan, hiddenLayers: start.learner.plan.hiddenLayers.slice() }, from: start.from, iterations: options.iterations, its: [], poisonCost: options.poisonCost ?? null, startHeld: null, startPerEnv: null, latest: null, nextEnvs: null };
   worker?.terminate();
@@ -745,7 +745,14 @@ $("saved").addEventListener("change", showStart);
 designForm.init($<HTMLFormElement>("setup"), showStart);
 runForm.init($<HTMLFormElement>("setup"), () => render());
 document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", showStart));
-document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", () => runForm.fill({ ...runForm.read(), bpLr: source() === "design" ? DEFAULT_RUN.bpLr : TRAINED_BP_LR }))); // a trained start gets the low backprop rate
+// A trained start gets the low backprop rate. Only a switch between design and a trained source sets it, so a rate typed in stays.
+let trainedRate = false;
+function syncBpLr(): void {
+  if (trainedStart(source()) === trainedRate) return;
+  trainedRate = !trainedRate;
+  runForm.fill({ ...runForm.read(), bpLr: trainedRate ? TRAINED_BP_LR : DEFAULT_RUN.bpLr });
+}
+document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", syncBpLr));
 $("customBox").addEventListener("input", showCustom);
 $("customBox").addEventListener("change", showCustom);
 $("addRival").addEventListener("click", () => {
@@ -811,8 +818,19 @@ function showMode(id: string): void {
     $(t.dataset.mode!).hidden = !on;
   }
   if (id !== "spPage") return;
-  if (selfPlay) void selfPlay.then((s) => s.show());
-  else selfPlay = import("./ui/selfplayTab.ts").then((m) => m.initSelfPlayTab({ pool: POOL_URL, founders: FOUNDERS_URL, library: LIBRARY_URL }, fillSaved));
+  if (selfPlay) {
+    void selfPlay.then((s) => s.show(), () => {}); // a failed load reports itself below
+    return;
+  }
+  const loading = import("./ui/selfplayTab.ts").then((m) => m.initSelfPlayTab({ pool: POOL_URL, founders: FOUNDERS_URL, library: LIBRARY_URL }, fillSaved));
+  selfPlay = loading;
+  loading.catch((e: unknown) => { // not cached, so opening the section again retries
+    if (selfPlay === loading) selfPlay = undefined;
+    console.error("Self-play did not load", e);
+    void siteUpdated().then((updated) => {
+      $("spNote").textContent = updated ? "The site was updated while this page was open. Reload the page to use Self-play." : "Self-play did not load. Check the connection and open Self-play again.";
+    });
+  });
 }
 modes.forEach((t) => t.addEventListener("click", () => showMode(t.dataset.mode!)));
 
@@ -820,6 +838,7 @@ initTooltips($("tooltip"));
 bindGentle($<HTMLInputElement>("gentle"), (on) => send({ type: "gentle", on }));
 designForm.fill(DEFAULT_DESIGN);
 runForm.fill(DEFAULT_RUN);
+syncBpLr(); // the browser may have restored a trained source
 fillSaved();
 showEnvs();
 showCustom();

@@ -5,7 +5,7 @@ import type { LeagueRow, SelfPlayOut } from "../worker/selfPlayProtocol.ts";
 
 // What the Self-play tab shows of a run, built from the worker's messages one at a time. Plain data, so it is tested without a page.
 
-export const PLATEAU_SURVIVAL = 0.72; // held survival from which self-play stops gaining (T11 E4: the founders sit at 0.73 to 0.76)
+export const PLATEAU_SURVIVAL = 0.72; // held survival from which self-play stops gaining (the founders sit at 0.73 to 0.76)
 
 export type SelfPlayStatus = "idle" | "running" | "paused" | "stopping" | "done";
 

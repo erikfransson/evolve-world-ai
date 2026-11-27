@@ -150,5 +150,5 @@ export function createBrowserLeaguePool(threads: number): LeaguePool {
       console.warn("Nested workers unavailable, running serially:", error);
     }
   }
-  return new LeaguePoolImpl(ports);
+  return new LeaguePoolImpl(ports, inlineLeaguePort);
 }

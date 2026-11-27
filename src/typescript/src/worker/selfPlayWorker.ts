@@ -47,7 +47,7 @@ self.onmessage = (e: MessageEvent<SelfPlayIn>) => {
     void loadAssets(msg.poolUrl, msg.libraryUrl, msg.foundersUrl)
       .then((loaded) => {
         const cores = navigator.hardwareConcurrency || 2;
-        const threads = Math.max(1, Math.min(MAX_THREADS, defaultThreads(cores, msg.gentle ?? false), Number.isFinite(msg.threads) ? msg.threads! : Infinity, msg.settings.worlds ?? 4)); // a helper plays one world at a time, so more helpers than worlds would idle
+        const threads = Math.max(1, Math.min(MAX_THREADS, defaultThreads(cores, msg.gentle ?? false), msg.settings.worlds ?? 4)); // a helper plays one world at a time, so more helpers than worlds would idle
         const r = (run = new SelfPlayRun(msg, loaded, createBrowserLeaguePool(threads), post));
         for (const m of early) apply(m);
         early = [];

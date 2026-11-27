@@ -53,7 +53,7 @@ describe("Self-play tab", () => {
   it("opens with every world type ticked and described, the Recommended preset and Start ready once founders loaded", () => {
     const boxes = [...document.querySelectorAll<HTMLInputElement>("#spRegimes input")];
     expect(boxes).toHaveLength(14);
-    expect(boxes.filter((b) => b.checked)).toHaveLength(8); // the three extra world types are opt-in
+    expect(boxes.filter((b) => b.checked)).toHaveLength(8); // the six extra world types are opt-in
     expect(boxes.filter((b) => !b.checked).map((b) => b.value)).toEqual(["ambush", "explore", "predation", "hunt", "search", "roam"]);
     expect(document.querySelectorAll("#spRegimes small")).toHaveLength(14);
     expect($("spRegimeCount").textContent).toBe("8 of 14");
@@ -123,7 +123,7 @@ describe("Self-play tab", () => {
     expect(start.settings).toMatchObject({ regimes: ["plains", "brawl"], lr: 3e-3, epochs: 4, foodReward: 0.3, killReward: 0, poisonCost: 0.3, sampleCap: 0, minibatch: 1024, lrDecay: 300, lrEnd: 0.1, anchor: 0.002 });
     expect(start).toMatchObject({ leagueFounders: true, rounds: 0, heldEvery: 10 });
     expect(start.learner.genome.length).toBeGreaterThan(0);
-    expect(start.from).toMatch(/^founder /);
+    expect($("spSummary").textContent).toMatch(/· founder /); // the source is shown, not sent
     expect($("spPhase").textContent).toBe("Training");
     expect($<HTMLFieldSetElement>("spCreature").disabled).toBe(true); // settings lock while it runs
     expect($<HTMLButtonElement>("spStart").disabled).toBe(true);

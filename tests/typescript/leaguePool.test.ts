@@ -107,6 +107,20 @@ describe("league pool", () => {
     expect(terminated).toBe(2);
   }, 120_000);
 
+  it("with a fallback, a helper that fails to load before the first result plays every world on the fallback", async () => {
+    let terminated = 0;
+    let crash: (e: unknown) => void = () => {};
+    const quiet: LeaguePort = { post: () => {}, onMessage: () => {}, onError: (cb) => { crash = cb; }, terminate: () => { terminated++; } };
+    const other: LeaguePort = { ...quiet, onError: () => {} };
+    const pool = new LeaguePoolImpl([quiet, other], inlineLeaguePort);
+    const js = jobs([1, 2]);
+    const p = pool.play(js);
+    crash(new Error("league helper failed to load"));
+    expect(await p).toEqual(js.map((j) => playCrowd(j.world, j.task)));
+    expect(terminated).toBe(2);
+    pool.close();
+  }, 120_000);
+
   it("sends each distinct genome once per helper", async () => {
     const sent: LeagueIn[][] = [[], []];
     const ports: LeaguePort[] = sent.map((log) => {

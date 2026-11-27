@@ -3,6 +3,7 @@ import type { PoolEntry } from "../sim/seedPool.ts";
 import { parseFounders } from "../live/founders.ts";
 import type { Founder } from "../live/founders.ts";
 import { BLANK_ENV, TRAINED_START_WARMUP, poolLearner } from "../sim/rl/env.ts";
+import { trainedStart } from "./arenaForm.ts";
 import type { Learner } from "../sim/rl/env.ts";
 import { MAX_FILE_BYTES, creatureFile, fileLearner, parseCreatureFile } from "../sim/rl/creatureFile.ts";
 import type { CreatureFile } from "../sim/rl/creatureFile.ts";
@@ -210,7 +211,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
       });
     };
     send({
-      type: "start", learner: serialiseLearner(start.learner), from: start.from, settings: { ...settingsOf(cfg, chosen, presetFor(cfg, lastPreset)), ...(source() !== "pool" ? { criticWarmup: TRAINED_START_WARMUP } : {}) }, leagueFounders: input("spLeagueFounders").checked,
+      type: "start", learner: serialiseLearner(start.learner), settings: { ...settingsOf(cfg, chosen, presetFor(cfg, lastPreset)), ...(trainedStart(source()) ? { criticWarmup: TRAINED_START_WARMUP } : {}) }, leagueFounders: input("spLeagueFounders").checked,
       seed: Math.floor(Math.random() * 0x7fffffff), rounds: cfg.rounds, heldEvery: cfg.heldEvery, heldSeeds: HELD_SEEDS_DEFAULT, gentle: input("spGentle").checked,
       poolUrl: urls.pool, libraryUrl: urls.library, foundersUrl: urls.founders,
     });
@@ -285,9 +286,8 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     const latest = v.helds[v.helds.length - 1]?.score ?? v.start;
     if (latest?.se !== undefined) held.append(Object.assign(document.createElement("span"), { className: "se", textContent: `± ${latest.se.toFixed(3)}`, title: "Standard error over the check's seeds" }));
     if (latestHeld !== null && v.start && v.helds.length) { // no change to show before the first check after the start
-      const d = latestHeld - v.start.survival;
       const c = heldChange(latestHeld, v.start.survival);
-      held.append(Object.assign(document.createElement("span"), { className: `delta ${c.dir}`, textContent: `${d < 0 ? "−" : "+"}${Math.abs(d).toFixed(3)}`, title: "Change against the starting creature" }));
+      held.append(Object.assign(document.createElement("span"), { className: `delta ${c.dir}`, textContent: c.text, title: "Change against the starting creature" }));
     }
     renderHeldDetail(v, latest);
     $("spStartHeld").textContent = fixed3(v.start?.survival);
@@ -432,7 +432,7 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => (founders = parseFounders(data)))
     .catch(() => (founders = []))
-    .then(() => fillFounders(DEFAULT_START_FOUNDER)); // self-play from the Juggernaut makes it worse (T11 E5b), the Grazer is the founder that can gain
+    .then(() => fillFounders(DEFAULT_START_FOUNDER)); // self-play from the Juggernaut makes it worse, the Grazer is the founder that can gain
   void loadPool(urls.pool).then((p) => {
     pool = p ?? [];
     fillPool();
