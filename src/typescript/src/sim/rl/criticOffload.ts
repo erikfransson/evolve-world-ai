@@ -2,10 +2,11 @@ import { MlpBatch, SparseRows } from "./mlpBatch.ts";
 import { Adam, clipNorm } from "./ppo.ts";
 import type { AdamState } from "./ppo.ts";
 
-// The critic's half of a PPO update on a second thread (R1). The policy and the critic only share the observations and the minibatch order,
+// The critic's half of a PPO update on a second thread. The policy and the critic only share the observations and the minibatch order,
 // so while the caller runs the policy's forward, backward and loss, the helper runs the critic's forward, backward and gradient clip; the caller then
 // says whether the minibatch steps, and the helper's Adam step runs while the caller steps the policy. Every operation is the one Ppo.update does, in the same order per net,
 // so the weights are bit-identical. The two sides talk through shared memory and Atomics (the caller blocks inside the synchronous update).
+// Any throw here (FAIL, dead, stall or timeout) makes Ppo.update restart that update on one thread from a copy of its state and drop the helper.
 
 // Int32 slots of the control block.
 const CMD_SEQ = 0; // caller: number of commands posted
@@ -18,7 +19,7 @@ const END = 6;
 const OK = 7; // the critic gradient is finite
 const FAIL = 8; // the helper threw
 const ADAM_T = 9;
-const WAIT_MS = 600_000;
+const WAIT_MS = 120_000; // the caller gives up on a helper that has not answered for this long (the only way it notices a helper that died mid-command)
 const IDLE_MS = 250; // the idle helper's wait slice; it bumps BEAT each slice
 const STALL_MS = 5_000; // the caller gives up on a helper that has not read a command and has not beaten for this long
 const READY_MS = 30_000; // how long begin() waits for a fresh helper to start
@@ -26,7 +27,7 @@ const ABORT = 3; // command code: the caller left the update, the helper returns
 
 // Int32 slots of the flags block shared by the caller and the helper thread for its whole life (the caller is blocked, so events cannot reach it).
 export const FLAG_READY = 0; // helper: started
-export const FLAG_DEAD = 1; // set by the owner of the worker when it errored or exited
+export const FLAG_DEAD = 1; // set by the owner of the worker when it errored or exited; its events run on the caller's thread, so the flag is seen between updates, not by a caller blocked inside one
 export const FLAG_BEAT = 2; // helper: counts idle wait slices
 
 export interface CriticBegin {

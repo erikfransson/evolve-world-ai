@@ -31,4 +31,35 @@ describe("critic helper thread", () => {
       expect(b.lastEpochs).toBe(a.lastEpochs);
     });
   }
+
+  it("redoes an update on one thread when the helper fails mid-update, and drops the helper", () => {
+    const failing = createCriticOffload();
+    try {
+      let calls = 0, moved = false;
+      const a = make({ returnNorm: true });
+      const b = make({ returnNorm: true });
+      const start = Float32Array.from(b.theta);
+      const collect = failing.collect.bind(failing);
+      failing.collect = () => {
+        if (++calls === 3) {
+          moved = b.theta.some((v, i) => v !== start[i]); // two minibatches have stepped the policy
+          throw new Error("critic helper failed");
+        }
+        return collect();
+      };
+      const g = make({ returnNorm: true });
+      b.setCriticOffload(failing);
+      for (let k = 0; k < 2; k++) {
+        const rollouts = batch(g);
+        a.learn(rollouts);
+        b.learn(rollouts);
+      }
+      expect(calls).toBe(3); // the second update ran without the helper
+      expect(moved).toBe(true);
+      expect(JSON.stringify(b.save())).toBe(JSON.stringify(a.save()));
+      expect(JSON.stringify(b.lastDiag)).toBe(JSON.stringify(a.lastDiag));
+    } finally {
+      failing.close();
+    }
+  });
 });

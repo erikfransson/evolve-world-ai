@@ -957,7 +957,24 @@ export class Ppo {
     if (critHere) crit.backward(cp, b.obs, b.stride, sp, gCrit);
   }
 
+  // With a critic helper, a helper that fails mid-update has already moved the policy and the Adam states, so the update restarts from a copy
+  // on this thread (same weights) and the helper stays off from then on.
   private update(b: Batch): void {
+    const helper = this.offload;
+    if (!helper) return this.updateWith(b, null);
+    const saved = this.save(), dgrad = { ...this.dgrad };
+    try {
+      this.updateWith(b, helper);
+    } catch (e) {
+      console.warn("critic helper failed, updating on one thread from now on:", (e as Error).message);
+      this.offload = null;
+      this.load(saved);
+      this.dgrad = dgrad;
+      this.updateWith(b, null);
+    }
+  }
+
+  private updateWith(b: Batch, helper: CriticOffload | null): void {
     const o = this.options;
     const gPol = new Float64Array(this.theta.length);
     const gStd = new Float64Array(this.A);
@@ -983,13 +1000,8 @@ export class Ppo {
       this.batchCrit = new MlpBatch(this.criticNet.sizes, 1, cap);
       sparse = new SparseRows(b.obs, b.n, b.stride);
     }
-    let off = sparse && this.options.criticTime !== false ? this.offload : null; // blinding the critic time input happens between steps, so that case stays on this thread
-    if (off) try {
-      off.begin({ sizes: [...this.criticNet.sizes], stride: b.stride, n: b.n, cap: Math.min(b.n, o.minibatch), useNorm: norm, mu, sdR, lr: this.criticAdam.lr, obs: b.obs, ret: b.ret, params: cp, adam: this.criticAdam.save() });
-    } catch (e) {
-      console.warn("critic helper unavailable, updating on one thread:", (e as Error).message); // the one-thread update gives the same weights
-      off = null;
-    }
+    const off = sparse && this.options.criticTime !== false ? helper : null; // blinding the critic time input happens between steps, so that case stays on this thread
+    off?.begin({ sizes: [...this.criticNet.sizes], stride: b.stride, n: b.n, cap: Math.min(b.n, o.minibatch), useNorm: norm, mu, sdR, lr: this.criticAdam.lr, obs: b.obs, ret: b.ret, params: cp, adam: this.criticAdam.save() });
     let pend = false; // the helper holds a stepped-to-be critic gradient
     let stepped = false;
     for (let epoch = 0; epoch < o.epochs && !stop; epoch++) {
