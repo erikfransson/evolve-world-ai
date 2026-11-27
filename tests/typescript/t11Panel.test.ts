@@ -1,16 +1,14 @@
 import { resolve } from "node:path";
-import { AGGR_DEFAULTS, SCRIPTS, playProbe, runProbe } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
+import { AGGR_DEFAULTS, SCRIPTS, runProbe } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
 import { AGGR_CONFIGS, aggrSetup, formatPanel, pairedSelectivity, parsePanelArgs, runPanel } from "../../src/typescript/src/t11Panel.ts";
+import { loadLearners } from "../../src/typescript/src/t11Bench.ts";
 
 const FOUNDERS = resolve(import.meta.dirname, "../../src/typescript/public/live-founders.json");
 const seeds = [7000, 7001, 7002, 7003];
 
 describe("aggrProbe target energies", () => {
-  it("keeps the defaults when no energy is given", () => {
-    expect(AGGR_DEFAULTS.lowEnergy).toBe(22);
-    expect(AGGR_DEFAULTS.fullEnergy).toBe(150);
-    const a = playProbe(SCRIPTS["sensor-selective"]!, { ...AGGR_DEFAULTS, seconds: 10 }, 7000);
-    expect(playProbe(SCRIPTS["sensor-selective"]!, { ...AGGR_DEFAULTS, lowEnergy: 22, fullEnergy: 150, seconds: 10 }, 7000)).toEqual(a);
+  it("the panel's still 22/150 probe is the aggrBench default", () => {
+    expect(aggrSetup(AGGR_CONFIGS[0], undefined)).toEqual(AGGR_DEFAULTS);
   });
 
   it("changes what the targets look like and so the sensor script's choices", () => {
@@ -30,8 +28,9 @@ describe("t11Panel", () => {
   it("covers still, graded and moving probes", () => {
     expect(AGGR_CONFIGS.map((c) => c.id)).toEqual(["still 22/150", "graded 22/50", "graded 60/150", "moving 22/150"]);
     expect(aggrSetup(AGGR_CONFIGS[2], undefined)).toMatchObject({ lowEnergy: 60, fullEnergy: 150 });
-    expect(aggrSetup(AGGR_CONFIGS[3], [])).toHaveProperty("movers");
-    expect(aggrSetup(AGGR_CONFIGS[0], [])).not.toHaveProperty("movers");
+    const movers = [loadLearners("founder:Grazer", FOUNDERS)[0]!.learner];
+    expect(aggrSetup(AGGR_CONFIGS[3], movers).movers).toBe(movers);
+    expect(aggrSetup(AGGR_CONFIGS[0], movers)).not.toHaveProperty("movers");
   });
 
   it("pairs a learner with itself at zero and a script against random with a positive difference", () => {

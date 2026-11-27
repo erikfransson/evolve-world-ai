@@ -124,6 +124,12 @@ export function loadLearners(spec: string, foundersFile: string): Named[] {
   return [{ name: spec, source: path, learner: asLearner(spec, JSON.parse(readFileSync(path, "utf8"))) }];
 }
 
+// The --baseline learner: one learner, so a directory of several fails instead of quietly taking its first file.
+export function baselineOf(spec: string, foundersFile: string): Named {
+  const all = loadLearners(spec, foundersFile);
+  return all.length === 1 ? all[0]! : fail(`--baseline ${spec} holds ${all.length} learners, give one`);
+}
+
 // ---- scoring (transfer and founders) ----
 
 interface Job {
@@ -133,13 +139,11 @@ interface Job {
   tasks: [number, number, number][]; // learner, env, seed index
   pool: PoolEntry[] | null;
   library: Library;
-  t11: true;
 }
 type Row = Record<Metric, number>;
 const runTasks = (j: Job): Row[] => j.tasks.map(([g, e, s]) => transferEpisode(j.envs[e]!, j.learners[g]!, j.seeds[s]!, j.pool, j.library));
 
-if (!isMainThread && (workerData as Job | null)?.t11) parentPort!.postMessage(runTasks(workerData as Job));
-else if (!isMainThread && (workerData as { t11Keep?: true } | null)?.t11Keep) parentPort!.on("message", (j: Job) => parentPort!.postMessage(runTasks(j))); // a kept worker takes one job per message
+if (!isMainThread && (workerData as { t11Keep?: true } | null)?.t11Keep) parentPort!.on("message", (j: Job) => parentPort!.postMessage(runTasks(j))); // a kept worker takes one job per message
 
 // Workers kept between calls (a held-out check every few updates would else pay the spawn and module load each time); ref'd only while a job runs.
 const kept: Worker[] = [];
@@ -169,16 +173,17 @@ export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: 
   const seeds = Array.from({ length: count }, (_, k) => seedBase + offset + k);
   const tasks: [number, number, number][] = [];
   for (let g = 0; g < learners.length; g++) for (let e = 0; e < envs.length; e++) for (let s = 0; s < count; s++) tasks.push([g, e, s]);
-  const base = { learners, envs: envs.map((e) => e.env), seeds, pool, library, t11: true as const };
+  const base = { learners, envs: envs.map((e) => e.env), seeds, pool, library };
   const rows = new Array<Row>(tasks.length);
   if (threads <= 1) runTasks({ ...base, tasks }).forEach((r, i) => (rows[i] = r));
   else {
     if (keptBusy) throw new Error("scoreEnvs with several threads cannot run twice at once");
     keptBusy = true;
-    let parts: { mine: number[]; out: Row[] }[];
+    let parts: PromiseSettledResult<{ mine: number[]; out: Row[] }>[];
     try {
       const workers = keptWorkers(threads);
-      parts = await Promise.all(
+      // allSettled: after one worker fails the others still finish their part, so the next call does not get their replies
+      parts = await Promise.allSettled(
         workers.map((worker, w) => {
           const mine = tasks.map((_, i) => i).filter((i) => i % threads === w);
           return runKept(worker, { ...base, tasks: mine.map((i) => tasks[i]!) }).then((out) => ({ mine, out }));
@@ -187,7 +192,8 @@ export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: 
     } finally {
       keptBusy = false;
     }
-    for (const { mine, out } of parts) mine.forEach((i, k) => (rows[i] = out[k]!));
+    for (const p of parts) if (p.status === "rejected") throw p.reason;
+    for (const p of parts) if (p.status === "fulfilled") p.value.mine.forEach((i, k) => (rows[i] = p.value.out[k]!));
   }
   return learners.map((_, g) => ({
     name: String(g),
@@ -205,7 +211,6 @@ export function transferScores(g: GenomeResult, envs: BatteryEnv[]): Transfer {
   const s = summarise(g, groupsOf(envs));
   return { all: pick(s.all), ...Object.fromEntries(Object.entries(s.byGroup).map(([k, v]) => [k, pick(v)])) };
 }
-// The founders envs as one "all" scope (mean over the envs).
 
 // Share of episodes in which the learner died without a single bite (starved on the way to food), per founders env and over all of them.
 export function zeroFoodShares(g: GenomeResult, envs: BatteryEnv[]): Record<string, number> {
@@ -282,9 +287,9 @@ const scoreLine = (name: string, scope: string, s: Scores): string => `${name.pa
 async function main(): Promise<void> {
   const a = parseBenchArgs(process.argv.slice(2));
   prepareOut(a.out);
-  const pool = loadPoolFile(a.pool), library = loadLibraryFile(a.library);
+  const pool = loadPoolFile(a.pool), library = loadLibraryFile(a.library, a.founders);
   const named = a.learners.flatMap((s) => loadLearners(s, a.founders));
-  const base = a.baseline ? loadLearners(a.baseline, a.founders)[0]! : null;
+  const base = a.baseline ? baselineOf(a.baseline, a.founders) : null;
   const all = base ? [base, ...named] : named;
   const envs = batteryEnvs(), fEnvs = foundersEnvs();
   if (fEnvs.length === 0) console.error(`note: no envs tagged "${FOUNDERS_TAG}" in envs.ts, skipping the founders slot`);

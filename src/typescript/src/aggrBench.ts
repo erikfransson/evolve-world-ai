@@ -51,10 +51,10 @@ async function main(): Promise<void> {
       seeds: { type: "string", default: "32" },
       "seed-base": { type: "string", default: "7000" },
       seconds: { type: "string", default: String(AGGR_DEFAULTS.seconds) },
-      targets: { type: "string", default: String(AGGR_DEFAULTS.targets) },
-      low: { type: "string", default: String(AGGR_DEFAULTS.lowEnergy) },
-      full: { type: "string", default: String(AGGR_DEFAULTS.fullEnergy) },
-      "learner-energy": { type: "string", default: String(AGGR_DEFAULTS.learnerEnergy) },
+      targets: { type: "string" }, // the probe's own options: unset here, so --crowd can refuse them
+      low: { type: "string" },
+      full: { type: "string" },
+      "learner-energy": { type: "string" },
       founders: { type: "string", default: DEFAULT_FOUNDERS },
       out: { type: "string" },
       crowd: { type: "boolean", default: false },
@@ -65,15 +65,17 @@ async function main(): Promise<void> {
   });
   if (positionals.length === 0) fail("give at least one driver (a script name, random-brain, founders, founder:NAME or a learner file)");
   if (values.rules !== "live" && values.rules !== "brawl" && !(values.crowd && values.rules === "draw")) fail('--rules must be "live" or "brawl" ("draw" with --crowd)');
+  const probeOnly = (["targets", "low", "full", "learner-energy", "moving"] as const).filter((k) => values[k] !== undefined && values[k] !== false);
+  if (values.crowd && probeOnly.length) fail(`--crowd does not take ${probeOnly.map((k) => `--${k}`).join(", ")}`);
   const setup: AggrSetup = {
     ...AGGR_DEFAULTS,
     seconds: positiveInt("seconds", values.seconds),
-    targets: positiveInt("targets", values.targets, 2),
-    lowEnergy: positiveInt("low", values.low),
-    fullEnergy: positiveInt("full", values.full),
-    learnerEnergy: positiveInt("learner-energy", values["learner-energy"]),
+    targets: positiveInt("targets", values.targets ?? String(AGGR_DEFAULTS.targets), 2),
+    lowEnergy: positiveInt("low", values.low ?? String(AGGR_DEFAULTS.lowEnergy)),
+    fullEnergy: positiveInt("full", values.full ?? String(AGGR_DEFAULTS.fullEnergy)),
+    learnerEnergy: positiveInt("learner-energy", values["learner-energy"] ?? String(AGGR_DEFAULTS.learnerEnergy)),
     ...(values.rules === "brawl" ? { ramShare: 0.5 } : {}),
-    ...(values.moving && !values.crowd ? { movers: CROWD_OTHERS.map((n) => loadLearners(`founder:${n}`, values.founders)[0]!.learner) } : {}),
+    ...(values.moving ? { movers: CROWD_OTHERS.map((n) => loadLearners(`founder:${n}`, values.founders)[0]!.learner) } : {}),
   };
   const base = positiveInt("seed-base", values["seed-base"], 0);
   const seeds = Array.from({ length: positiveInt("seeds", values.seeds, 2) }, (_, i) => base + i);

@@ -89,9 +89,9 @@ export function loadFounders(given?: string): ReturnType<typeof parseFounders> {
 }
 
 // The rival library with the founders (founder:<id> rivals) in it.
-export function loadLibraryFile(given: string | undefined): Library {
+export function loadLibraryFile(given: string | undefined, founders?: string): Library {
   const path = libraryPath(given);
-  return withFounders(parseLibrary(path === null ? null : JSON.parse(readFileSync(path, "utf8"))), loadFounders());
+  return withFounders(parseLibrary(path === null ? null : JSON.parse(readFileSync(path, "utf8"))), loadFounders(founders));
 }
 
 // Creates the folder of an output file now, so a long run does not lose its result to a missing folder at the end.

@@ -1,7 +1,6 @@
 import { BLANK_ENV, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
-import { TRANSFER_BASE } from "../../src/typescript/src/sim/rl/transfer.ts";
 import type { BatteryEnv } from "../../src/typescript/src/sim/rl/transfer.ts";
-import { foundersEnvs, parseBenchArgs, pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "../../src/typescript/src/t11Bench.ts";
+import { parseBenchArgs, pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "../../src/typescript/src/t11Bench.ts";
 
 const TINY: BatteryEnv[] = [{ env: { ...BLANK_ENV, id: "t-tiny", size: [200, 200], food: 3, poison: 2, seconds: 3 }, group: "small" }];
 
@@ -21,8 +20,6 @@ describe("t11Bench", () => {
     expect(t.all!.survival).toBeGreaterThan(0);
     expect(t.all!.survival).toBeLessThanOrEqual(1);
     expect(pairedTransfer(a!, b!, TINY).all!.survival.mean).toBe(0);
-    expect(TRANSFER_BASE).toBeGreaterThan(0);
-    expect(Array.isArray(foundersEnvs())).toBe(true);
   });
 
   it("refuses a second multi-thread call while the kept workers are busy, and works again after", { timeout: 60_000 }, async () => {

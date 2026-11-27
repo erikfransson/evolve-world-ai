@@ -4,7 +4,7 @@
 // LEARNER and --baseline are as for t11Bench. Parts: founders (survival and zero-food share per Founders env, real founder rivals), validation (generated family),
 // transfer (battery "all"), aggr (aggrBench probes on --aggr-seeds seeds: still 22/150, graded still 22/50 and 60/150, moving 22/150; selectivity, first hits, low share).
 // With --baseline every measure also gets the baseline value and the paired difference (same seeds; t interval over seeds, bootstrap over seeds for selectivity).
-// Not done: a smaller seed count for the near-saturated crags-brawl env (O6 Neyman allocation), it runs at --seeds like the others.
+// Not done: a smaller seed count for the near-saturated crags-brawl env (Neyman allocation), it runs at --seeds like the others.
 
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -12,10 +12,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import { AGGR_DEFAULTS, FULL, LOW, runProbe } from "./sim/rl/aggrProbe.ts";
 import type { AggrRow, AggrSetup } from "./sim/rl/aggrProbe.ts";
-import { TRANSFER_BASE, batteryEnvs, mean, tInterval } from "./sim/rl/transfer.ts";
+import { TRANSFER_BASE, batteryEnvs, mean, pairedDifference, tInterval } from "./sim/rl/transfer.ts";
 import type { Ci, GenomeResult } from "./sim/rl/transfer.ts";
+import { crossedBootstrap } from "./sim/rl/proofStats.ts";
 import { VALIDATION_SEED_BASE, validationEnvs } from "./sim/rl/validationEnvs.ts";
-import { foundersEnvs, loadLearners, pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "./t11Bench.ts";
+import { baselineOf, foundersEnvs, loadLearners, pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "./t11Bench.ts";
 import type { Named } from "./t11Bench.ts";
 
 const DEFAULT_FOUNDERS = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
@@ -70,17 +71,8 @@ const selOf = (rows: readonly AggrRow[], idx: readonly number[]): number => {
   return n ? e / n : 0;
 };
 export function pairedSelectivity(a: readonly AggrRow[], b: readonly AggrRow[], resamples = 1000): Ci {
-  const n = Math.min(a.length, b.length), all = Array.from({ length: n }, (_, k) => k);
-  const point = selOf(a, all) - selOf(b, all);
-  let s = 12345;
-  const rnd = (): number => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const stats: number[] = [];
-  for (let i = 0; i < resamples; i++) {
-    const idx = Array.from({ length: n }, () => Math.floor(rnd() * n));
-    stats.push(selOf(a, idx) - selOf(b, idx));
-  }
-  stats.sort((x, y) => x - y);
-  return { mean: point, lo: stats[Math.floor(0.025 * resamples)]!, hi: stats[Math.floor(0.975 * resamples)]!, n };
+  const n = Math.min(a.length, b.length);
+  return { ...crossedBootstrap(1, n, (_runs, idx) => selOf(a, idx) - selOf(b, idx), resamples, 1), n };
 }
 
 const survivalDiff = (a: GenomeResult, b: GenomeResult, id: string, metric: "survival" | "zeroFood"): Ci => tInterval(a.envs[id]![metric].map((v, s) => v - b.envs[id]![metric][s]!));
@@ -108,9 +100,9 @@ export function formatPanel(name: string, baseline: string | null, m: Measures):
 }
 
 export async function runPanel(a: PanelArgs, log: (s: string) => void = console.error): Promise<{ named: Named; base: Named | null; measures: Measures; seconds: Record<string, number> }[]> {
-  const pool = loadPoolFile(a.pool), library = loadLibraryFile(a.library); // the library holds the real founders as rivals, as t11Bench
+  const pool = loadPoolFile(a.pool), library = loadLibraryFile(a.library, a.founders); // the library holds the real founders as rivals, as t11Bench
   const named = a.learners.flatMap((s) => loadLearners(s, a.founders));
-  const base = a.baseline ? loadLearners(a.baseline, a.founders)[0]! : null;
+  const base = a.baseline ? baselineOf(a.baseline, a.founders) : null;
   const all = base ? [base, ...named] : named;
   const learners = all.map((n) => n.learner), off = base ? 1 : 0;
   const has = (p: Part): boolean => a.parts.includes(p);
@@ -131,7 +123,7 @@ export async function runPanel(a: PanelArgs, log: (s: string) => void = console.
       const g = r[k + off]!, b = base ? r[0]! : null, z = zeroFoodShares(g, envs), zb = b ? zeroFoodShares(b, envs) : null;
       const pf = b ? pairedTransfer(g, b, envs).all!.survival : undefined;
       put(o.measures, "founders all survival", transferScores(g, envs).all!.survival, b ? transferScores(b, envs).all!.survival : undefined, pf);
-      put(o.measures, "founders all zeroFood", z.all!, zb?.all, b ? tInterval(envs.flatMap((e) => g.envs[e.env.id]!.zeroFood.map((v, s) => v - b.envs[e.env.id]!.zeroFood[s]!))) : undefined);
+      put(o.measures, "founders all zeroFood", z.all!, zb?.all, b ? pairedDifference(g, b, {}).all.zeroFood : undefined); // per-seed mean over the envs, then over seeds, as survival
       for (const e of envs) {
         const id = e.env.id;
         put(o.measures, `founders ${id} survival`, mean(g.envs[id]!.survival), b ? mean(b.envs[id]!.survival) : undefined, b ? survivalDiff(g, b, id, "survival") : undefined);
