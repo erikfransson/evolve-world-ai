@@ -1,5 +1,7 @@
 // T11 league: members, frozen main snapshots, payoff EMA, PFSP opponent draw, exploiter reset, diagnostics, save/load.
 // Pure: no I/O, no engine calls. Randomness comes only from the rng argument, so draws are deterministic.
+// The exploiter is not wired up: no trainer sets its learner, so it never plays and x worlds never happen. Its member, counters and config stay so saved
+// leagues and settings still load and compare, and drawWorld keeps its first rng draw so training stays byte-identical.
 import type { Learner } from "./env.ts";
 import type { BodyPlan } from "../sensors.ts";
 import { checkPlan } from "./validate.ts";
@@ -255,7 +257,7 @@ export function drawOpponent(l: League, rng: Rng): string | null {
 
 export function drawWorld(l: League, rng: Rng): WorldDraw {
   const c = l.config;
-  if (rng() < c.xWorldShare && memberById(l, "exploiter")?.learner) return { kind: "x", opponents: [], selfShare: 0.5 };
+  if (rng() < c.xWorldShare && memberById(l, "exploiter")?.learner) return { kind: "x", opponents: [], selfShare: 0.5 }; // the draw happens even without an exploiter
   const selfShare = c.selfShareMin + (c.selfShareMax - c.selfShareMin) * rng();
   const groups = 1 + Math.min(c.maxGroups - 1, Math.floor(rng() * c.maxGroups));
   const opponents: string[] = [];

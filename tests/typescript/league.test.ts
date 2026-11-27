@@ -10,7 +10,6 @@ const lcg = (seed: number) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0
 function build(cfg = {}): League {
   const l = createLeague({ snapshotEvery: 10, historyCap: 4, keepOldest: 2, ...cfg });
   setTrained(l, "main", learner(0));
-  setTrained(l, "exploiter", learner(100));
   addFixed(l, "f1", "founder", learner(1));
   addFixed(l, "f2", "founder", learner(2));
   addFixed(l, "e1", "evolved", learner(3));
@@ -94,7 +93,7 @@ describe("snapshots", () => {
   });
 });
 
-describe("exploiter reset", () => {
+describe("exploiter reset (not wired into training yet)", () => {
   it("resets by age to the newest snapshot and clears its record", () => {
     const l = build({ exploiterResetEvery: 5, exploiterWinUpdates: 1000 });
     recordUpdates(l, "main", 10, learner(5));
@@ -126,20 +125,20 @@ describe("matchmaking", () => {
     const run = () => { const r = lcg(42); return Array.from({ length: 50 }, () => drawWorld(l, r)); };
     expect(run()).toEqual(run());
     for (const w of run()) {
-      if (w.kind === "x") expect(w.opponents).toEqual([]);
-      else {
-        expect(w.selfShare).toBeGreaterThanOrEqual(0.4);
-        expect(w.selfShare).toBeLessThanOrEqual(0.5);
-        expect(w.opponents.length).toBeGreaterThanOrEqual(1);
-        expect(w.opponents.length).toBeLessThanOrEqual(3);
-        for (const o of w.opponents) expect(memberById(l, o)).toBeDefined();
-      }
+      expect(w.kind).toBe("main"); // no exploiter learner, so no x worlds
+      expect(w.selfShare).toBeGreaterThanOrEqual(0.4);
+      expect(w.selfShare).toBeLessThanOrEqual(0.5);
+      expect(w.opponents.length).toBeGreaterThanOrEqual(1);
+      expect(w.opponents.length).toBeLessThanOrEqual(3);
+      for (const o of w.opponents) expect(memberById(l, o)).toBeDefined();
     }
   });
   it("x worlds only with an exploiter learner, near the configured share", () => {
-    const l = createLeague();
-    expect(drawWorld(l, lcg(1)).kind).toBe("main");
+    const l = build();
+    const r0 = lcg(1);
+    expect(Array.from({ length: 200 }, () => drawWorld(l, r0)).every((w) => w.kind === "main")).toBe(true);
     const l2 = build();
+    setTrained(l2, "exploiter", learner(100));
     const r = lcg(3);
     const x = Array.from({ length: 2000 }, () => drawWorld(l2, r)).filter((w) => w.kind === "x").length;
     expect(x / 2000).toBeGreaterThan(0.2);
@@ -208,7 +207,7 @@ describe("save and load", () => {
       ["plan out of range", (s) => { s.members[2].plan.rayCount = 99; }],
       ["hiddenLayers not integers", (s) => { s.members[2].plan.hiddenLayers = [2.5]; }],
       ["hiddenLayers too wide", (s) => { s.members[2].plan.hiddenLayers = [64]; }],
-      ["too many floats in total", (s) => { for (const m of s.members.slice(0, 5)) { m.genome = new Array(900_000).fill(0); } }],
+      ["too many floats in total", (s) => { for (const m of s.members) { m.plan ??= s.members[0].plan; m.genome = new Array(900_000).fill(0); } }],
     ];
     expect(() => loadLeague(null)).toThrow(/league state/);
     for (const [name, mut] of cases.slice(1)) {

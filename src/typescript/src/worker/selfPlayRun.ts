@@ -122,9 +122,11 @@ export class SelfPlayRun {
     const core = new SelfPlayCore({ ...coreOptions(settings, seed), evalEvery, evalSeeds }, startLearner, this.fixed(), this.pool, { score: async (l, n) => heldScore(l, n, pool, library), confirm: async (l, n, bar) => heldScore(l, n, pool, library, CONFIRM_SEED_OFFSET).survival > bar });
     const missing = missingFounders(foundersEnvs().map((e) => e.env), library);
     if (missing.length) this.post({ type: "note", message: `The Live founders did not load, so ${missing.map((k) => k.slice(8)).join(", ")} rivals in the held-out check are random creatures.` });
-    const startScore = (await core.check()).heldOut; // the start is the first best
-    this.post({ type: "ready", held: startScore, members: core.league.members.length, poolMissing: pool === null, foundersMissing: this.assets.founders.length === 0 });
-    this.post({ type: "learner", round: 0, which: "best", learner: serialiseLearner(startLearner) });
+    if (!this.stopped) { // a stop before the first round also skips the start's check
+      const startScore = (await core.check()).heldOut; // the start is the first best
+      this.post({ type: "ready", held: startScore, members: core.league.members.length, poolMissing: pool === null, foundersMissing: this.assets.founders.length === 0 });
+      this.post({ type: "learner", round: 0, which: "best", learner: serialiseLearner(startLearner) });
+    }
     const limit = Math.max(0, Math.floor(rounds));
     while (!this.stopped && (limit === 0 || core.round < limit)) {
       if (this.gate) await this.gate.wait;

@@ -149,7 +149,7 @@ export interface CoreState {
 // What the held-out check needs from its host: how to score a learner, and what to do with a new best.
 export interface CheckHooks {
   score: (l: Learner, seeds: number) => Promise<HeldScore>;
-  confirm?: (l: Learner, seeds: number, bar: number) => Promise<boolean>; // a candidate best must pass this on other seeds (the maximum over many checks on the same seeds is noise)
+  confirm?: (l: Learner, seeds: number, bar: number) => Promise<boolean>; // a candidate that beat the best score must also beat it (bar, from the first seed block) on other seeds; the maximum over many checks on one block is noise
   onBest?: (l: Learner) => void;
 }
 
