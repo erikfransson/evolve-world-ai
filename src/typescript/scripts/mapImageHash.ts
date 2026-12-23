@@ -8,11 +8,15 @@ import { gunzipSync } from "node:zlib";
 const root = fileURLToPath(new URL("..", import.meta.url));
 export const REMAKE = "cd src/typescript && node scripts/buildMapImage.ts"; // the command that draws the pictures again
 
-// Every source file scripts/mapImage.ts imports, directly or not (relative .ts imports), itself included: the code a picture is drawn by.
+// The map builder and the two specs: their output reaches a picture only through the built map, which `map` in the stamp hashes (clock.bin, kept equal to a fresh build by mapAsset.test.ts; its header carries mapVersion, so a spec edit moves it too).
+// A picture is valid when the drawing code hash (`look`) and the built-map content hash (`map`) both match. Every other file stays included, so a new file is over-stamped, never under-stamped.
+const BUILDER = new Set(["src/sim/maps/mapBuild.ts", "src/sim/maps/fillUnreachable.ts", "src/sim/maps/clock.ts", "src/sim/maps/inlandSea.ts"]);
+
+// Every source file scripts/mapImage.ts imports, directly or not (relative .ts imports), itself included, except BUILDER: the code a picture is drawn by.
 export function lookFiles(): string[] {
   const seen = new Set<string>();
   const visit = (file: string): void => {
-    if (seen.has(file)) return;
+    if (seen.has(file) || BUILDER.has(relative(root, file))) return;
     seen.add(file);
     const text = readFileSync(file, "utf8");
     // Statement by statement, skipping `import type` and `export type`: erased at build time, they cannot change a picture.

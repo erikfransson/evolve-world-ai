@@ -61,7 +61,7 @@ describe("render worker", () => {
     scope.onmessage({ data: { type: "init", canvas: { width: 100, height: 100, getContext: () => ctx }, port } });
     port.onmessage({ data: snapshot(5) });
     const cfg: EcoDrawConfig = { worldW: 400, worldH: 400, radius: 12, itemRadius: 4, species: [{ fullEnergy: 150, hunter: false }] };
-    const frame = (run: number) => ({ type: "frame", run, view: { cx: 200, cy: 200, zoom: 1, focusX: 200, focusY: 200 }, cfg, selectedId: null, showRays: false, dpr: 1, highlight: -1 });
+    const frame = (run: number) => ({ type: "frame", run, view: { cx: 200, cy: 200, zoom: 1 }, cfg, selectedId: null, showRays: false, dpr: 1, highlight: -1 });
     scope.onmessage({ data: frame(4) }); // a frame requested before the new run started
     vi.advanceTimersByTime(100);
     expect(calls.length).toBe(0);

@@ -34,7 +34,7 @@ describe("a named map built once for the Ecosystem page", () => {
     expect(t.rockCount).toBe(built.rockCount);
     texts.length = 0;
     idle.drawIdleWorld(ctx, config, 800, 600, 1);
-    expect(texts).toContain("Press Start");
+    expect(texts).toEqual([]); // the world itself, without words on it
   }, 180_000);
 
   it("gives nothing when the map cannot be built", async () => {

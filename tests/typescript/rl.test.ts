@@ -5,7 +5,7 @@ import { recordEpisode } from "../../src/typescript/src/sim/rl/recording.ts";
 import { wasmAvailable } from "../../src/typescript/src/sim/wasm/loader.ts";
 import { creatureFile, parseCreatureFile } from "../../src/typescript/src/sim/rl/creatureFile.ts";
 import type { EnvSpec } from "../../src/typescript/src/sim/rl/env.ts";
-import { ENVS, ENV_GROUPS, RECOMMENDED_MIX, envById, groupOf } from "../../src/typescript/src/sim/rl/envs.ts";
+import { ENVS, ENV_GROUPS, MAX_POISON_COST, RECOMMENDED_MIX, envById, groupOf } from "../../src/typescript/src/sim/rl/envs.ts";
 import { DESIGN_PANEL } from "../../src/typescript/src/sim/rl/designPanel.ts";
 import { OUT_THRUST } from "../../src/typescript/src/sim/sensors.ts";
 import { placeLayout } from "../../src/typescript/src/sim/rl/layouts.ts";
@@ -152,6 +152,18 @@ describe("creature files", () => {
     expect(bad({ genome: [...file.genome.slice(1), 1e9] })).toMatch(/finite/);
     expect(bad({ plan: { ...file.plan, hiddenLayers: [64] } })).toMatch(/hiddenLayers/);
     expect(parseCreatureFile("{ not json")).toBe("not a JSON file");
+  });
+
+  it("keep training.poisonCost through a parse and a re-parse, and drop a value outside 0 to MAX_POISON_COST like a bad score", () => {
+    const withCost = (poisonCost: unknown): unknown => ({ ...file, training: { ...file.training, poisonCost } });
+    const kept = parseCreatureFile(JSON.stringify(withCost(2)));
+    expect(typeof kept === "object" && kept.training.poisonCost).toBe(2);
+    expect(parseCreatureFile(JSON.stringify(kept))).toEqual(kept); // favourites are re-parsed on every add
+    for (const edge of [0, MAX_POISON_COST]) expect((parseCreatureFile(withCost(edge)) as { training: { poisonCost?: number } }).training.poisonCost).toBe(edge);
+    for (const bad of [-0.5, MAX_POISON_COST + 1, 1e9, NaN, Infinity, "2", null, [2], {}]) {
+      const f = parseCreatureFile(withCost(bad));
+      expect(typeof f === "object" && "poisonCost" in f.training).toBe(false);
+    }
   });
 
   it("keep names as short plain text", () => {

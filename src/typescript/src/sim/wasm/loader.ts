@@ -94,6 +94,11 @@ export class Arena {
     this.top = start;
   }
 
+  // One past the highest byte ever handed out, so everything above it was never written by an owner of this arena.
+  get high(): number {
+    return this.top;
+  }
+
   static round(bytes: number): number {
     return Math.max(256, Math.ceil(bytes / 256) * 256);
   }

@@ -2,6 +2,7 @@
 
 One note per Live World speed idea (what was tried, numbers, verdict), plus the `framepath/` probe scripts and `prefilter4-superset.py`.
 [live-campaign.md](live-campaign.md) is the campaign log: the ideas table with every verdict and the factor history.
+[rl-campaign.md](rl-campaign.md) is the RL speed campaign log (self-play, PPO, ES, Arena): baseline, profile split and ideas.
 Shared-memory helper mode was removed on 2026-10-11 (`docs/perf-notes.md`), so notes mentioning shared helpers or `--shared` describe a retired mode.
 Verdict words: merged, parked (branch kept, not merged), rejected, study (no code).
 

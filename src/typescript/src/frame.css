@@ -1,0 +1,152 @@
+/* The frame every world page shares: the header with its status, the panel (dock) beside the world, and the controls lying on the world. */
+@import "./header.css";
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; }
+
+/* the status, always at the right end of the header */
+.chip { flex: 0 1 auto; display: flex; align-items: center; gap: 0.45rem; min-width: 0; height: 2rem; margin-left: auto; padding: 0 0.8rem 0 0.7rem; border: 1px solid var(--border-hi); border-radius: var(--radius-pill); font-size: 0.8rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.chip[hidden] { display: none; }
+.chip::before { content: ""; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--muted); }
+.chip[data-state="live"]::before, .chip[data-state="running"]::before { background: var(--accent); animation: breathe 2.4s ease-in-out infinite; }
+.chip[data-state="paused"]::before { background: var(--warn); }
+.chip[data-state="done"]::before { background: var(--c-sky); }
+.chip[data-state="connecting"]::before { background: var(--warn); animation: breathe 1s ease-in-out infinite; }
+.chip:is([data-state="offline"], [data-state="full"], [data-state="updating"], [data-state="outdated"], [data-state="extinct"])::before { background: var(--c-red); }
+@keyframes breathe { 50% { opacity: 0.4; } } /* opacity only: runs off the main thread */
+
+/* ---- the panel beside the world */
+.layout { flex: 1; min-height: 0; display: flex; }
+.layout[hidden] { display: none; }
+.panel { flex: none; width: 22.5rem; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); }
+.dock-closed > .panel { display: none; }
+.dock-head { flex: none; padding: 1rem 1.1rem 0.7rem; }
+.dock-head h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; }
+.dock-head p { margin: 0.15rem 0 0; color: var(--muted); font-size: 0.85rem; line-height: 1.4; }
+.dock-tabs { flex: none; display: flex; gap: 1.2rem; padding: 0 1.1rem; border-bottom: 1px solid var(--border); }
+.dock-tabs button { position: relative; padding: 0.4rem 0 0.6rem; background: transparent; border: 0; border-radius: 4px 4px 0 0; color: var(--muted); font-size: 0.875rem; font-weight: 500; white-space: nowrap; }
+.dock-tabs button:hover { color: var(--text); }
+.dock-tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; }
+.dock-tabs button[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent); }
+.dock-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-hi) transparent; }
+.pane { display: flex; flex-direction: column; padding-bottom: 1.2rem; }
+.pane[hidden] { display: none; }
+.pane-empty { display: none; margin: 0; padding: 1.2rem 1.1rem; color: var(--muted); font-size: 0.875rem; line-height: 1.5; }
+[data-phase="idle"] .pane-empty ~ * { display: none; } /* sibling and class rules rather than :has() here: the numbers change many times a second, and :has() made each change restyle more */
+[data-phase="idle"] .pane > .pane-empty { display: block; }
+
+/* a folding part of the panel (ui/overlays.ts): a line, a title that folds it, the content */
+.ov { position: relative; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.ov[hidden] { display: none; }
+.pane > .ov:first-child, .pane > [hidden] + .ov, .pane-empty + .ov { border-top: 0; }
+.ov-head { position: relative; display: flex; align-items: center; gap: 0.5rem; min-height: 2.6rem; padding: 0 0.7rem 0 1.1rem; }
+.ov-head h2 { flex: none; font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.ov-toggle { flex: none; width: 1.6rem; height: 1.6rem; margin-left: auto; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-radius: 6px; color: var(--muted); line-height: 1; }
+.ov-head .ov-toggle { display: flex; justify-content: center; font-size: 0; } /* the script writes − or +, a chevron is drawn instead */
+.ov-head .ov-toggle::before { content: ""; width: 0.42rem; height: 0.42rem; border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor; transform: translateY(0.1rem) rotate(-135deg); transition: transform 0.18s; }
+.ov-head .ov-toggle::after { content: ""; position: absolute; inset: 0; } /* the whole title row folds the part */
+.ov.min .ov-toggle::before { transform: translateY(-0.1rem) rotate(45deg); }
+.ov-head:hover .ov-toggle { color: var(--text); }
+.ov-body { padding: 0 1.1rem 1rem; }
+.ov-body[hidden] { display: none; }
+
+/* ---- the world and what lies on it */
+.stage { flex: 1; min-width: 0; position: relative; container-type: size; }
+.stage > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; background: var(--viewport); }
+.stage > canvas:focus-visible { outline: 1px solid var(--border-hi); outline-offset: -1px; }
+.note { position: absolute; left: 0; right: 0; top: 50%; text-align: center; color: #d6e4dc; pointer-events: none; }
+.plate { background: rgba(8, 21, 16, 0.86); border: 1px solid rgba(143, 174, 159, 0.24); border-radius: var(--radius-md); }
+.hud { position: absolute; z-index: 1; top: 12px; left: 12px; display: flex; align-items: flex-start; gap: 8px; pointer-events: none; }
+.hud > * { pointer-events: auto; }
+.dock-toggle { width: 2.4rem; height: 2.4rem; padding: 0; display: grid; place-items: center; color: var(--muted); }
+.dock-toggle:hover { color: var(--text); }
+.dock-toggle svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.dock-toggle[aria-expanded="true"] .side { fill: currentColor; fill-opacity: 0.45; stroke: none; }
+.timer { min-height: 2.4rem; padding: 0 0.85rem; display: flex; align-items: center; gap: 0.6rem; color: var(--text); font-size: 1rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timer[hidden] { display: none; }
+.zoom-keys { position: absolute; z-index: 1; top: 12px; right: 12px; display: flex; flex-direction: column; overflow: hidden; }
+.zoom-keys button { width: 2.4rem; height: 2.4rem; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-radius: 0; color: var(--text-soft); font-size: 1.2rem; line-height: 1; }
+.zoom-keys button + button { border-top: 1px solid rgba(143, 174, 159, 0.16); }
+.zoom-keys button:hover { background: var(--card-hi); color: var(--accent); }
+.zoom-keys button:focus-visible { outline-offset: -2px; }
+.zoom-keys svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* the legend: a chip in the corner that opens upwards */
+.ov-legend { position: absolute; z-index: 1; left: 12px; bottom: 12px; max-width: calc(100% - 24px); max-height: calc(100% - 9rem); color: var(--text-soft); }
+@media (min-width: 701px) { .has-controls .ov-legend:not(.min) { bottom: 4.6rem; } } /* above the run controls */
+.ov-legend.min { border-radius: var(--radius-pill); }
+.ov-legend .ov-head { min-height: 2.2rem; padding: 0 0.35rem 0 0.8rem; }
+.ov-legend .ov-head h2 { font-size: 0.8rem; font-weight: 500; }
+.ov-legend .ov-body { padding: 0.1rem 0.9rem 0.7rem; overflow-y: auto; }
+.legend { list-style: none; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.8rem; line-height: 1.25; }
+.legend li { display: flex; align-items: center; gap: 0.55em; }
+.legend li[hidden] { display: none; }
+.legend svg { flex: none; width: 1.1em; height: 1.1em; }
+.legend .lg-small { flex: none; display: grid; place-items: center; width: 30px; height: 20px; border-radius: 4px; overflow: hidden; background: var(--swatch); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); } /* a swatch cut from the map (ui/mapSwatch.ts), or the drawn icon until then */
+.legend .lg-small canvas { display: block; width: 30px; height: 20px; }
+
+/* the run controls, like the bar under a film: start or pause, speed, view options */
+.transport { position: absolute; z-index: 2; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; align-items: center; gap: 0.7rem; max-width: calc(100% - 24px); padding: 0.4rem; border-radius: 1.6rem; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35); }
+.transport .buttons { display: flex; gap: 0.3rem; }
+.transport button, .transport summary { height: 2.3rem; }
+.transport .buttons button { display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; padding: 0 1rem; font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.transport .buttons button::before { content: ""; flex: none; width: 0.85rem; height: 0.85rem; background: currentColor; mask: var(--icon) center / contain no-repeat; }
+.transport #start { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 2l10 6-10 6z'/%3E%3C/svg%3E"); min-width: 8rem; box-shadow: none; font-size: 0.95rem; }
+.transport #pause { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 2h4v12H3zM9 2h4v12H9z'/%3E%3C/svg%3E"); min-width: 6.6rem; }
+[data-phase="paused"] .transport #pause { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 2l10 6-10 6z'/%3E%3C/svg%3E"); background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.transport #reset { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 2.5v4h4M2.9 6.3a5.5 5.5 0 1 1-.4 3.2' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+.transport #skip { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 2l7 6-7 6zM11 2h2.5v12H11z'/%3E%3C/svg%3E"); }
+.transport .buttons button:disabled { display: none; } /* only what can be done now */
+.transport .seg { border: 0; background: rgba(143, 174, 159, 0.1); }
+.transport .seg span { min-width: 2.4rem; padding: 0.35rem 0.5rem; font-size: 0.8rem; }
+.transport .speed { display: flex; align-items: center; gap: 0.55rem; }
+.transport .speed .lbl { color: var(--muted); font-size: 0.8rem; }
+
+details.pop { position: relative; flex: none; }
+details.pop > summary { list-style: none; display: inline-flex; align-items: center; gap: 0.4rem; padding: 0 0.9rem; border-radius: var(--radius-pill); color: var(--text); font-size: 0.85rem; font-weight: 500; cursor: pointer; user-select: none; }
+details.pop > summary::-webkit-details-marker { display: none; }
+details.pop > summary:hover, details.pop[open] > summary { background: var(--card-hi); }
+details.pop > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details.pop > summary svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.pop-box { position: absolute; right: 0; bottom: calc(100% + 0.8rem); z-index: 5; width: 17rem; display: flex; flex-direction: column; gap: 0.85rem; padding: 1rem; background: var(--card); border: 1px solid var(--border-hi); border-radius: var(--radius-md); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4); }
+
+@media (min-width: 701px) and (max-width: 900px) {
+  body[data-mode="arena"] .worlds svg { display: none; } /* room for the two sections of the Arena */
+}
+@container (max-width: 660px) {
+  .transport .speed .lbl { display: none; }
+  .transport .seg span { min-width: 0; padding: 0.35rem 0.42rem; }
+  .transport { gap: 0.4rem; }
+}
+
+/* Phones and upright tablets: the world on top, its controls under it, then the panel, all in one scrolling page. */
+@media (max-width: 700px), (max-width: 900px) and (orientation: portrait) {
+  body { height: auto; min-height: 100%; }
+  .layout { flex-direction: column; }
+  .panel, .dock-closed > .panel { display: flex; width: 100%; border-right: 0; }
+  .dock-body { overflow: visible; }
+  .dock-head > :is(h1, h2, p) { display: none; } /* the header says which world this is */
+  .dock-head:not(:has(> button)) { display: none; }
+  .dock-tabs { position: sticky; top: 0; z-index: 4; padding-top: 0.5rem; background: var(--bg); }
+  .stage { --view-h: min(75cqw, 60vh); flex: none; order: -1; container-type: inline-size; display: flex; flex-direction: column; }
+  .stage > canvas { position: static; height: var(--view-h); }
+  .note { top: calc(var(--view-h) / 2 - 0.7em); }
+  .dock-toggle { display: none; }
+  .hud { top: 8px; left: 8px; }
+  .zoom-keys { top: 8px; right: 8px; }
+  .has-controls .ov-legend:not(.min) { bottom: auto; }
+  .ov-legend { left: 8px; bottom: auto; top: calc(var(--view-h) - 8px); max-height: calc(var(--view-h) - 16px); transform: translateY(-100%); }
+  .transport { position: static; transform: none; max-width: none; flex-wrap: wrap; justify-content: space-between; padding: 0.6rem 0.75rem; border-width: 0 0 1px; border-radius: 0; box-shadow: none; background: #0b1d16; }
+  .transport .buttons { flex: 1; }
+  .transport .buttons button { flex: 1; }
+  .transport .speed { order: 3; flex: 1 1 100%; }
+  .transport .speed .seg { flex: 1; }
+  details.pop > summary { padding: 0 0.6rem; }
+  details.pop > summary span { display: none; }
+}
+@media (max-width: 700px) {
+  .chip { height: 1.8rem; font-size: 0.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chip::before { animation: none !important; }
+  .ov-toggle::before { transition: none !important; }
+}

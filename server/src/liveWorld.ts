@@ -62,6 +62,7 @@ export class LiveWorld {
   private reseedStuck = false; // a reseed gave an empty world: no more until the world has creatures again
   founders: readonly SeedFounder[] = []; // what a reseed seeds a world built empty with (openWorld sets them)
   failedTicks = 0; // consecutive ticks that threw; a world that keeps failing is not saved (saves.ts) and the server exits (main.ts)
+  onNamesChanged: (() => void) | null = null; // an admin renamed or blanked a name: cached stats carry the old one
   onReseed: (() => void) | null = null; // the world was replaced, viewers need a fresh hello
 
   private readonly pool: readonly PoolEntry[] | null;
@@ -478,7 +479,7 @@ export class LiveWorld {
 
   creatureFrame(): Uint8Array {
     const e = this.eco;
-    return encodeMembers(e.tick, e.members, this.config.dt, this.config.creature.radius, this.config.world, fullEnergy(this.config.eco));
+    return encodeMembers(e.tick, e.members, this.config.dt, this.config.creature.radius, this.config.world, fullEnergy(this.config.eco), e.residentRows());
   }
 
   // Bytes of itemsFrame() now, without encoding it.
@@ -654,14 +655,18 @@ export class LiveWorld {
   renameName(from: string, to: string, force = false): number | string {
     const t = to.toLowerCase();
     if (!force && from.toLowerCase() !== t && this.eco.lineageTable.someName((n) => wireName(n).name.toLowerCase() === t)) return `${to} is the name of a living family; add --force to rename anyway (both then carry it)`;
-    return this.eco.lineageTable.renameWhere((n) => wireName(n).name === from, (n) => (n.startsWith(STARTER_MARK) ? STARTER_MARK : "") + to);
+    const renamed = this.eco.lineageTable.renameWhere((n) => wireName(n).name === from, (n) => (n.startsWith(STARTER_MARK) ? STARTER_MARK : "") + to);
+    this.onNamesChanged?.();
+    return renamed;
   }
 
   // Blanks a visitor's name (as viewers see it, without the starter mark) on every family that carries it, for an admin who finds it
   // unfit; the families live on unnamed. Stats, details and the next save carry the change. Call between ticks (whenIdle).
   // The name becomes BLANKED (or STARTER_MARK + BLANKED), which viewers see as no name.
   blankName(name: string): number {
-    return this.eco.lineageTable.renameWhere((n) => wireName(n).name === name, (n) => (n.startsWith(STARTER_MARK) ? STARTER_MARK : "") + BLANKED);
+    const blanked = this.eco.lineageTable.renameWhere((n) => wireName(n).name === name, (n) => (n.startsWith(STARTER_MARK) ? STARTER_MARK : "") + BLANKED);
+    this.onNamesChanged?.();
+    return blanked;
   }
 
   // Inserts a checked add request (live/add.ts parseAdd) as `copies` founders of new named lineages at random free spots, through the

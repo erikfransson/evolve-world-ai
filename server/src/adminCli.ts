@@ -71,11 +71,15 @@ const fail = (why: string): never => {
 };
 setTimeout(() => fail(`no answer from the admin port ${port} in ${TIMEOUT_MS / 1000} s; "${cmd}" may still be running, check with status and saves`), TIMEOUT_MS).unref();
 ws.on("error", (e) => fail(`cannot reach the admin port ${port}: ${e.message}`));
-ws.on("close", (code, reason) => fail(`closed by the server (${code} ${reason})`));
+let authed = false;
+ws.on("close", (code, reason) => fail(authed ? `closed by the server (${code} ${reason})` : `refused by the admin port ${port}: the token in ${stateDir}/admin-token is probably not the running server's, check LIVE_STATE_DIR`));
 ws.on("open", () => ws.send(JSON.stringify({ t: "auth", token })));
 ws.on("message", (data) => {
   const msg = JSON.parse(data.toString());
-  if (msg.t === "authed") return ws.send(JSON.stringify(body));
+  if (msg.t === "authed") {
+    authed = true;
+    return ws.send(JSON.stringify(body));
+  }
   if (msg.t === "error") return fail(`error: ${msg.message}`);
   show(msg);
   ws.removeAllListeners("close");

@@ -40,6 +40,11 @@ export class BlockChunks {
     return this.order;
   }
 
+  // Makes the next takeOrder return the order again (its copy failed).
+  markOrderChanged(): void {
+    this.orderDirty = true;
+  }
+
   // The block's address, undefined when the slot holds none.
   ptr(slot: number): number | undefined {
     return this.blockPtr[slot];
@@ -50,7 +55,7 @@ export class BlockChunks {
   set(slot: number, bytes: number): number {
     let ptr = this.blockPtr[slot];
     if (ptr === undefined || alignUp(this.blockBytes[slot]!) !== alignUp(bytes)) {
-      if (ptr !== undefined) this.freeBlock(slot);
+      if (ptr !== undefined) this.release(slot); // a failing place below then leaves the slot without a block, not with a freed one
       ptr = this.place(slot, alignUp(bytes));
       this.blockPtr[slot] = ptr;
       this.reorder(slot, ptr);

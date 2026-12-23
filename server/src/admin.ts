@@ -213,9 +213,10 @@ export function startAdmin(host: string, port: number, token: string, world: Adm
     ws.on("error", () => ws.terminate()); // e.g. a frame over the size limit
     if (wss.clients.size > MAX_ADMINS) return void ws.close(1013);
     let authed = false;
-    const timer = setTimeout(() => !authed && ws.close(1008, "auth timeout"), AUTH_TIMEOUT_MS);
+    const timer = setTimeout(() => !authed && ws.terminate(), AUTH_TIMEOUT_MS);
     ws.on("close", () => clearTimeout(timer));
     ws.on("message", (data, isBinary) => {
+      if (ws.readyState !== ws.OPEN) return; // ws still emits the rest of a burst after a terminate
       try {
         handle(data, isBinary);
       } catch (e) {
@@ -227,11 +228,12 @@ export function startAdmin(host: string, port: number, token: string, world: Adm
       try {
         if (isBinary) throw new Error("binary");
         msg = JSON.parse(data.toString());
+        if (msg === null || typeof msg !== "object") throw new Error("not an object");
       } catch {
-        return void ws.close(1008, "bad message");
+        return void ws.terminate();
       }
       if (!authed) {
-        if (msg.t !== "auth" || !sameToken(msg.token, token)) return void ws.close(1008, "unauthorised");
+        if (msg.t !== "auth" || !sameToken(msg.token, token)) return void ws.terminate();
         authed = true;
         return void reply(ws, { t: "authed" });
       }

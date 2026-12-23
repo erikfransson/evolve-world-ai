@@ -141,19 +141,24 @@ export class Chronicle {
     // One pass: a creature is offered only when it could enter or update a list (Leaderboard.floor), the rest only count for best and depth.
     const members = eco.members;
     const dt = eco.config.dt;
-    const lists = RECORD_BOARDS.map((b) => this.board.entries(b, 0)); // read live: an offer reorders them
+    const board = this.board;
+    const [bAge, bChildren, bEaten] = RECORD_BOARDS as readonly [RecordBoard, RecordBoard, RecordBoard]; // boardValue's three record boards, read directly below
+    let fAge = board.floor(board.entries(bAge, 0));
+    let fChildren = board.floor(board.entries(bChildren, 0));
+    let fEaten = board.floor(board.entries(bEaten, 0));
     for (let i = 0; i < members.length; i++) {
       const m = members[i]!;
-      for (let b = 0; b < RECORD_BOARDS.length; b++) {
-        const v = boardValue(m, RECORD_BOARDS[b]!, dt);
-        if (v > 0 && v >= this.board.floor((lists[b] ??= this.board.entries(RECORD_BOARDS[b]!, 0)))) {
-          this.offer(eco, m, true);
-          break;
-        }
+      const age = m.ageTicks;
+      const ageS = age * dt;
+      if ((ageS > 0 && ageS >= fAge) || (m.children > 0 && m.children >= fChildren) || (m.eaten > 0 && m.eaten >= fEaten)) {
+        this.offer(eco, m, true);
+        fAge = board.floor(board.entries(bAge, 0)); // an offer can raise any floor
+        fChildren = board.floor(board.entries(bChildren, 0));
+        fEaten = board.floor(board.entries(bEaten, 0));
       }
-      if (!oldest || m.ageTicks > oldest.ageTicks || (m.ageTicks === oldest.ageTicks && m.id < oldest.id)) oldest = m;
+      if (!oldest || age > oldest.ageTicks || (age === oldest.ageTicks && m.id < oldest.id)) oldest = m;
       if (!parent || m.children > parent.children || (m.children === parent.children && m.id < parent.id)) parent = m;
-      const k = boardValue(m, "kills");
+      const k = m.kills + m.bumpKills;
       if (!killer || k > kills || (k === kills && m.id < killer.id)) {
         killer = m;
         kills = k;

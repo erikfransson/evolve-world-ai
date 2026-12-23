@@ -65,23 +65,22 @@ export function finiteNumber(name: string, raw: string | undefined, min = -Infin
 // The file a --pool or --library flag names. An explicit path must exist; an absent default (public/ in the package, whatever the cwd) gives null with a note.
 function assetPath(flag: string, given: string | undefined, fallback: string): string | null {
   if (given !== undefined) return existsSync(given) ? resolve(given) : fail(`--${flag} ${given} does not exist`);
-  const path = resolve(PACKAGE_ROOT, fallback);
-  if (existsSync(path)) return path;
-  console.error(`note: no ${fallback} (looked in ${path}), going on without a ${flag}`);
+  if (existsSync(fallback)) return fallback;
+  console.error(`note: no ${fallback}, going on without a ${flag}`);
   return null;
 }
+export const DEFAULT_POOL = resolve(PACKAGE_ROOT, "public/pool.json");
 export const DEFAULT_LIBRARY = resolve(PACKAGE_ROOT, "public/rl/library.json");
-export const poolPath = (given: string | undefined): string | null => assetPath("pool", given, "public/pool.json");
-export const libraryPath = (given: string | undefined): string | null => assetPath("library", given, "public/rl/library.json");
+export const DEFAULT_FOUNDERS = resolve(PACKAGE_ROOT, "public/live-founders.json");
 
 export function loadPoolFile(given: string | undefined): PoolEntry[] | null {
-  const path = poolPath(given);
+  const path = assetPath("pool", given, DEFAULT_POOL);
   return path === null ? null : parsePool(JSON.parse(readFileSync(path, "utf8"))).entries;
 }
 
 // The Live founders of public/live-founders.json (none when the file is absent, so founder rivals are random ones).
 export function loadFounders(given?: string): ReturnType<typeof parseFounders> {
-  const path = given ?? resolve(PACKAGE_ROOT, "public/live-founders.json");
+  const path = given ?? DEFAULT_FOUNDERS;
   const list = existsSync(path) ? parseFounders(JSON.parse(readFileSync(path, "utf8"))) : [];
   const lacking = FOUNDER_IDS.filter((id) => !list.some((f) => f.id === id));
   if (lacking.length) console.error(`warning: ${existsSync(path) ? path : `no ${path}`} lacks the founders ${lacking.join(", ")}, so those founder rivals are random creatures`);
@@ -89,9 +88,9 @@ export function loadFounders(given?: string): ReturnType<typeof parseFounders> {
 }
 
 // The rival library with the founders (founder:<id> rivals) in it.
-export function loadLibraryFile(given: string | undefined): Library {
-  const path = libraryPath(given);
-  return withFounders(parseLibrary(path === null ? null : JSON.parse(readFileSync(path, "utf8"))), loadFounders());
+export function loadLibraryFile(given: string | undefined, founders?: string): Library {
+  const path = assetPath("library", given, DEFAULT_LIBRARY);
+  return withFounders(parseLibrary(path === null ? null : JSON.parse(readFileSync(path, "utf8"))), loadFounders(founders));
 }
 
 // Creates the folder of an output file now, so a long run does not lose its result to a missing folder at the end.

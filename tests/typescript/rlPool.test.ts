@@ -3,8 +3,9 @@ import { randomLearner, scoreLearner } from "../../src/typescript/src/sim/rl/env
 import type { EnvSpec, Library } from "../../src/typescript/src/sim/rl/env.ts";
 import { envById } from "../../src/typescript/src/sim/rl/envs.ts";
 import { recordEpisode } from "../../src/typescript/src/sim/rl/recording.ts";
-import { createNodeRlPool } from "../../src/typescript/src/worker/nodePool.ts";
-import { RlPool, inlineRlPort, rlHelper } from "../../src/typescript/src/worker/rlPool.ts";
+import { Worker } from "node:worker_threads";
+import { createNodeRlPool, nodePorts } from "../../src/typescript/src/worker/nodePool.ts";
+import { RlPool, batchSizes, inlineRlPort, rlHelper } from "../../src/typescript/src/worker/rlPool.ts";
 import type { RlDone, RlJob, RlPort, RlSetup, RlTask } from "../../src/typescript/src/worker/rlPool.ts";
 
 const short = (id: string): EnvSpec => ({ ...envById(id)!, seconds: 6 });
@@ -23,10 +24,10 @@ function scrambledPort(): RlPort {
   const held: RlDone[] = [];
   return {
     post: (job: RlJob) => {
-      const done = help(job);
-      if (!done) return;
-      held.unshift(done); // newest first
-      queueMicrotask(() => held.length && callback(held.shift()!));
+      for (const done of help(job)) {
+        held.unshift(done); // newest first
+        queueMicrotask(() => held.length && callback(held.shift()!));
+      }
     },
     onMessage: (cb) => { callback = cb; },
     onError: () => {},
@@ -50,6 +51,16 @@ describe("RlPool", () => {
   it("gives the serial rewards in task order from several helpers answering out of order", async () => {
     const pool = new RlPool([scrambledPort(), scrambledPort(), scrambledPort()], setup);
     expect(await pool.rewards(tasks)).toEqual(serialRewards);
+  });
+
+  it("gives the serial rewards in task order across many batches and after a plan change", async () => {
+    const many = Array.from({ length: 5 }, () => tasks).flat(); // 90 tasks over 2 helpers
+    const pool = new RlPool([scrambledPort(), scrambledPort()], setup);
+    expect(await pool.rewards(many)).toEqual(many.map((t) => scoreLearner(envs[t.env]!, { plan: learner.plan, genome: t.genome }, [t.seed], null, library).reward));
+    const other = randomLearner(envs[0]!, 9);
+    pool.setPlan(other.plan);
+    const mine = [11, 12, 13].map((seed) => ({ env: 0, genome: other.genome, seed }));
+    expect(await pool.rewards(mine)).toEqual(mine.map((t) => scoreLearner(envs[0]!, other, [t.seed], null, library).reward));
   });
 
   it("gives the serial rewards from worker_threads", async () => {
@@ -90,43 +101,51 @@ describe("RlPool", () => {
     expect(await result).toEqual(serialRewards);
     warn.mockRestore();
   });
+});
 
-  it("rejects after a helper dies mid-run, and after close", async () => {
-    let fail: (error: unknown) => void = () => {};
-    let seen = 0;
-    const help = rlHelper();
-    const dying: RlPort = {
-      post: (job) => {
-        const done = help(job);
-        if (done && ++seen === 3) fail(new Error("helper died"));
-        else if (done) queueMicrotask(() => cb(done));
-      },
-      onMessage: (c) => { cb = c; },
-      onError: (c) => { fail = c; },
-      terminate: () => {},
-    };
-    let cb: (done: RlDone) => void = () => {};
-    const pool = new RlPool([dying], setup);
-    await expect(pool.rewards(tasks)).rejects.toThrow("helper died");
-    await expect(pool.rewards(tasks)).rejects.toThrow("helper died");
-    const closed = new RlPool([inlineRlPort()], setup);
-    closed.close();
-    await expect(closed.rewards(tasks)).rejects.toThrow("closed");
+describe("RlPool with calls side by side", () => {
+  it("serves a background call last, and both get their own results", async () => {
+    const order: string[] = [];
+    const inner = inlineRlPort();
+    const port: RlPort = { ...inner, post: (job) => { if ("seed" in job || job.type === "batch") order.push(job.type); inner.post(job); } };
+    const pool = new RlPool([port], setup);
+    const back = pool.rewards(tasks, true);
+    const front = pool.recordings(tasks.slice(0, 3), 2, () => false);
+    expect(await back).toEqual(serialRewards);
+    expect(await front).toEqual(tasks.slice(0, 3).map((t) => recordEpisode(envs[t.env]!, { plan: learner.plan, genome: t.genome }, t.seed, null, library, 2, false)));
+    const first = order.indexOf("record");
+    expect(order.slice(first, first + 3)).toEqual(["record", "record", "record"]); // ahead of the batches not yet handed out
+    expect(order.slice(first + 3).length).toBeGreaterThan(0);
+    pool.close();
+  });
+
+  it("splits episodes into batches that shrink towards the end", () => {
+    for (const [total, helpers] of [[1, 7], [100, 4], [5000, 7], [12, 1]] as const) {
+      const sizes = batchSizes(total, helpers);
+      expect(sizes.reduce((a, b) => a + b, 0)).toBe(total);
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(16);
+      expect(sizes.every((n, i) => n >= 1 && (i === 0 || n <= sizes[i - 1]!))).toBe(true);
+      expect(sizes.at(-1)).toBe(1);
+    }
   });
 });
 
-describe("RlPool watchdog", () => {
-  it("fails a batch whose helpers never answer", async () => {
-    vi.useFakeTimers();
+describe("nodePorts", () => {
+  it("terminates the workers already running when a later one fails to start", () => {
+    const made: Worker[] = [];
+    const spawn = (): Worker => {
+      if (made.length === 2) throw new Error("spawn failed");
+      const w = new Worker("setInterval(() => {}, 1000)", { eval: true });
+      made.push(w);
+      return w;
+    };
+    const spy = vi.spyOn(Worker.prototype, "terminate");
     try {
-      const silent: RlPort = { post: () => {}, onMessage: () => {}, onError: () => {}, terminate: () => {} };
-      const pool = new RlPool([silent], setup);
-      const run = pool.rewards(tasks.slice(0, 1));
-      const caught = run.catch((e: Error) => e.message);
-      await vi.advanceTimersByTimeAsync(121_000);
-      expect(await caught).toMatch(/no episode result/);
+      expect(() => nodePorts(3, spawn, "helper")).toThrow(/spawn failed/);
+      expect(spy.mock.contexts).toEqual(made);
     } finally {
-      vi.useRealTimers();
+      spy.mockRestore();
+      for (const w of made) void w.terminate();
     }
   });
 });

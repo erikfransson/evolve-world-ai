@@ -1,6 +1,6 @@
 import type { EcoConfig } from "../sim/ecoConfig.ts";
 import type { Lineage, SpeciesCount } from "../sim/ecosystem.ts";
-import type { MapParts } from "../sim/maps/mapParts.ts";
+import type { DrawableMapParts, MapParts } from "../sim/maps/mapParts.ts";
 import type { Board, Leaders } from "../sim/leaderboard.ts";
 import type { TraitHistogram } from "../sim/popStats.ts";
 import type { BodyPlan } from "../sim/sensors.ts";
@@ -106,7 +106,7 @@ export interface EcoMapMessage {
   name: string;
   width: number;
   height: number;
-  parts: MapParts;
+  parts: DrawableMapParts; // the page draws it
 }
 
 // The render worker stopped answering (no buffer back for seconds): the worker took the snapshot port back, the page should stop drawing through it.

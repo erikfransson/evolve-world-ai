@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { scratchDir } from "./liveHelpers.ts";
 import { LIMITS } from "../../server/src/config.ts";
 import { KEEP_IN_BUDGET, SEED_FILE, StateStore, pruneLine, saveName } from "../../server/src/state.ts";
 
@@ -10,7 +10,8 @@ const MB = 1e6;
 const at = (h: number): Date => new Date(Date.UTC(2026, 10, 1, h));
 const put = (dir: string, h: number, bytes: number): string => {
   const name = saveName(at(h));
-  writeFileSync(join(dir, name), Buffer.alloc(bytes));
+  writeFileSync(join(dir, name), "");
+  truncateSync(join(dir, name), bytes); // sparse: prune reads only st.size
   writeFileSync(join(dir, name.replace(".json.gz", ".meta.json")), "{}");
   return name;
 };
@@ -31,7 +32,7 @@ describe("state byte budget", () => {
   // Red without prune: rotation keeps four days of saves and every reset folder, whatever their size (1.2 GB on the host, 2026-11-05).
   it("deletes the oldest reset folders, then the oldest saves, keeps the newest saves and leaves other files alone", async () => {
     LIMITS.maxStateBytes = 100 * MB;
-    const dir = mkdtempSync(join(tmpdir(), "evolve-budget-"));
+    const dir = scratchDir("evolve-budget-");
     const old1 = folder(dir, 10, [20 * MB, 20 * MB]);
     const old2 = folder(dir, 20, [20 * MB]);
     const newest = folder(dir, 30, [15 * MB, 15 * MB]);
@@ -51,7 +52,7 @@ describe("state byte budget", () => {
 
   it("prunes after every save, and keeps the newest saves even when they alone pass the budget", async () => {
     LIMITS.maxStateBytes = 30 * MB;
-    const dir = mkdtempSync(join(tmpdir(), "evolve-budget-"));
+    const dir = scratchDir("evolve-budget-");
     const store = new StateStore(dir);
     const names: string[] = [];
     for (let h = 0; h < 6; h++) names.push(await store.writeGzipped(new Uint8Array(20 * MB), { population: 1, tick: h }, at(h)));
@@ -61,7 +62,7 @@ describe("state byte budget", () => {
   // Red before review 2: the whole newest reset folder went when the newest saves alone filled the budget.
   it("never deletes the newest reset folder or its newest save, and says the budget does not hold", () => {
     LIMITS.maxStateBytes = 51 * MB; // the sidecars and seed file take a few bytes
-    const dir = mkdtempSync(join(tmpdir(), "evolve-budget-"));
+    const dir = scratchDir("evolve-budget-");
     const f = folder(dir, 10, [10 * MB, 10 * MB]);
     put(dir, 20, 20 * MB);
     put(dir, 21, 20 * MB);
@@ -80,7 +81,7 @@ describe("state byte budget", () => {
   // Red before review 2: folders were taken by name, so one stamped in the future counted as the newest and the reset's own folder went.
   it("keeps future-stamped folders and the folder a reset just made", () => {
     LIMITS.maxStateBytes = 30 * MB;
-    const dir = mkdtempSync(join(tmpdir(), "evolve-budget-"));
+    const dir = scratchDir("evolve-budget-");
     const future = folder(dir, 24 * 400, [20 * MB]); // a year ahead
     const made = folder(dir, 5, [20 * MB]); // made now by a clock that was behind
     const older = folder(dir, 8, [20 * MB]);
@@ -92,7 +93,7 @@ describe("state byte budget", () => {
   // Red before review 2: a delete that failed part-way threw, and the folders already deleted were never logged.
   it("reports what it deleted when a delete fails part-way", () => {
     LIMITS.maxStateBytes = 10 * MB;
-    const dir = mkdtempSync(join(tmpdir(), "evolve-budget-"));
+    const dir = scratchDir("evolve-budget-");
     const a = folder(dir, 10, [20 * MB]);
     const b = folder(dir, 20, [20 * MB]);
     folder(dir, 30, [1 * MB]);

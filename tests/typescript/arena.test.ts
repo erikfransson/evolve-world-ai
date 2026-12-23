@@ -4,7 +4,7 @@ import { drawRewardGraph, drawSpark, niceTicks, smooth, spreadLabels, thin, thin
 import { ARENA_KIND, bestFounder, change, customEnv, envsForKind, kindRejection, planSummary } from "../../src/typescript/src/ui/arenaPick.ts";
 import type { CustomEnvForm } from "../../src/typescript/src/ui/arenaPick.ts";
 import { DEFAULT_SPEED, FAVOURITES_KEY, MAX_FAVOURITES, SPEED_KEY, addFavourite, loadFavourites, loadSpeed, removeFavourite, saveSpeed } from "../../src/typescript/src/ui/arenaStore.ts";
-import { DEFAULT_DESIGN, DEFAULT_RUN, designPlan, planDesign, startOptions, trainingRecord } from "../../src/typescript/src/ui/arenaForm.ts";
+import { DEFAULT_DESIGN, DEFAULT_RUN, TRAINED_BP_LR, designPlan, planDesign, startOptions, trainingRecord } from "../../src/typescript/src/ui/arenaForm.ts";
 import { TileGrid, resultLine, tileSub, tileTitle } from "../../src/typescript/src/ui/arenaTiles.ts";
 import { displayOrder, gridColumns, layoutsPerEnv, pageOf, phaseOf, unshownEnvs } from "../../src/typescript/src/ui/arenaLayout.ts";
 import { BLANK_ENV, envConfig } from "../../src/typescript/src/sim/rl/env.ts";
@@ -446,6 +446,12 @@ describe("poison cost and the recommended mix", () => {
     expect(startOptions({ ...DEFAULT_RUN, method: "es" }, 0.005).poisonCost).toBe(1);
     expect(startOptions({ ...DEFAULT_RUN, method: "es", poisonCost: 3.5 }, 0.005).poisonCost).toBe(3.5);
     expect("poisonCost" in startOptions({ ...DEFAULT_RUN, method: "backprop" }, 0.005)).toBe(false);
+  });
+
+  it("opens on backprop (PPO beat ES at every budget in T10) with a lower rate for trained starts", () => {
+    expect(DEFAULT_RUN.method).toBe("backprop");
+    expect(startOptions(DEFAULT_RUN, 0.005).backprop).toEqual({ lr: 0.003, episodes: 16 });
+    expect(TRAINED_BP_LR).toBeLessThan(DEFAULT_RUN.bpLr);
   });
 
   it("the saved file names the poison cost of ES runs, and old files still load", () => {

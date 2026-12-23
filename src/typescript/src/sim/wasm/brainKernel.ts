@@ -2,6 +2,7 @@ import { Arena, BRAIN_BYTES, Kernel } from "./loader.ts";
 import type { Genome } from "../types.ts";
 import { LAYOUT as L, i32At } from "./layout.ts";
 import { BlockChunks } from "./blockChunks.ts";
+import { ChunkPool } from "./chunkPool.ts";
 
 // Batched Brain.forward on f32x4 SIMD, for creatures with brains of any layer sizes (up to 9 layers).
 // Each slot holds one creature's weights in linear memory, so set() once when a brain is born or changes and runRegion() with forwardRun() every tick.
@@ -30,6 +31,7 @@ const DESC_SIZES = i32At(L.B_SIZES); // descriptor words before the layer sizes
 const MAX_SIZES = DESC_WORDS - DESC_SIZES;
 export const MAX_BRAIN_SIZES = MAX_SIZES; // layer sizes set() takes, input and output included
 const NO_SLOT = -1;
+const POOL_CHUNKS = 128; // the cap of each pool, in chunks (128 x 64 KB = 8 MB), see chunkPool.ts
 
 interface BrainExports extends WebAssembly.Exports {
   forward(desc: number, slots: number, n: number, scratchA: number, scratchB: number, nz: number, iota: number, tab: number): void;
@@ -44,7 +46,15 @@ export class WasmBrainBank {
   private blocks!: BlockChunks; // where each slot's block sits, and the slots by block address
   private rayPtr!: (number | undefined)[]; // per slot, the first-layer rows of the ray inputs, outside the block (they are mostly dead, so the block stays small and dense)
   private rayBytes!: number[];
-  onMove: ((slot: number) => void) | null = null; // called for each slot whose block moved (compact(), or a chunk slid by place() inside another slot's set()), after its input and output addresses changed
+  private outPtr!: (number | undefined)[]; // per slot, the output vector in the small pool
+  private outBytes!: number[];
+  // Dense chunks for the small per-creature blocks, so a tick reads them from a few pages: outputs here and memory units in resident.ts (small), the senser's ray offset tables (tables).
+  // Built in init() with this arena, so they are new after reset(): do not keep them across one.
+  small!: ChunkPool;
+  tables!: ChunkPool;
+  smallChunks = POOL_CHUNKS; // the caps are read when the pools are built (construction and reset()), so a test sets them before the next reset()
+  tableChunks = POOL_CHUNKS;
+  onMove: ((slot: number) => void) | null = null; // called for each slot whose block moved (compact(), or a chunk slid by place() inside another slot's set()), after its input address changed
   private inFloat!: number[];
   private outFloat!: number[];
   private descPtr!: number;
@@ -82,6 +92,8 @@ export class WasmBrainBank {
   private init(): void {
     this.rayPtr = [];
     this.rayBytes = [];
+    this.outPtr = [];
+    this.outBytes = [];
     this.inFloat = [];
     this.outFloat = [];
     this.descPtr = NO_SLOT;
@@ -94,6 +106,8 @@ export class WasmBrainBank {
     this.stamp = 0;
     this.arena = new Arena(this.kernel, ARENA_START);
     this.blocks = new BlockChunks(this.arena, { relocate: (slot, from, to, bytes) => this.relocate(slot, from, to, bytes) });
+    this.small = new ChunkPool(this.arena, this.smallChunks);
+    this.tables = new ChunkPool(this.arena, this.tableChunks);
   }
 
   // Null when WebAssembly SIMD is unavailable (or disabled); keep using the JS Brain then.
@@ -104,11 +118,12 @@ export class WasmBrainBank {
 
   // Back to the state of a new bank, so a successive owner can reuse the instance: no slots, a fresh arena, zeroed scratch and arena memory.
   reset(): void {
+    const used = this.arena.high; // nothing above it was handed out, so it is still zero
     this.init();
     const f32 = this.kernel.f32;
     f32.fill(0, 0, IOTA_AT / 4);
     f32.fill(0, NZ_AT / 4, TAB_AT / 4);
-    f32.fill(0, ARENA_START / 4);
+    f32.fill(0, ARENA_START / 4, used / 4);
   }
 
   // The whole linear memory as floats; indices from inputAt and outputAt. Read it fresh after set(), as growth replaces it.
@@ -161,17 +176,18 @@ export class WasmBrainBank {
     const nOut = sizes[sizes.length - 1]!;
     const nPad0 = pad4(sizes[1]!);
     const rayBytes = rayInputs * nPad0 * 4;
-    const bytes = (weightFloats - rayInputs * nPad0 + pad4(nIn) + pad4(nOut)) * 4;
     this.ensureSlots(slot + 1);
-    const ptr = this.blocks.set(slot, bytes);
-    let rayAt = this.rayPtr[slot];
-    if (rayAt !== undefined && Arena.round(this.rayBytes[slot]!) !== Arena.round(rayBytes)) {
-      this.arena.release(rayAt, this.rayBytes[slot]!);
-      rayAt = undefined;
+    let ptr: number, bytes: number, outAt: number, rayAt: number | undefined;
+    try { // a refused memory growth leaves the slot empty (below), not half set
+      // The output vector gets a place in the small pool, so a step that reads every creature's outputs touches a few pages; the block ends at the input vector.
+      outAt = this.placeOut(slot, pad4(nOut) * 4);
+      bytes = (weightFloats - rayInputs * nPad0 + pad4(nIn)) * 4;
+      ptr = this.blocks.set(slot, bytes);
+      rayAt = this.placeRays(slot, rayBytes);
+    } catch (e) {
+      this.release(slot);
+      throw e;
     }
-    if (rayAt === undefined && rayBytes > 0) rayAt = this.arena.alloc(rayBytes);
-    this.rayPtr[slot] = rayAt;
-    this.rayBytes[slot] = rayBytes;
     const f32 = this.kernel.f32;
     const base = ptr >> 2;
     f32.fill(0, base, base + bytes / 4);
@@ -200,13 +216,15 @@ export class WasmBrainBank {
       g += outN;
       w += nPad;
     }
+    const outFloat = outAt >> 2;
+    f32.fill(0, outFloat, outFloat + pad4(nOut));
     this.inFloat[slot] = w;
-    this.outFloat[slot] = w + pad4(nIn);
+    this.outFloat[slot] = outFloat;
     const d = this.kernel.i32;
     const at = (this.descPtr >> 2) + slot * DESC_WORDS;
     d[at + D_BLOCK] = ptr;
     d[at + D_INPUT] = w * 4;
-    d[at + D_OUTPUT] = (w + pad4(nIn)) * 4;
+    d[at + D_OUTPUT] = outFloat * 4;
     d[at + D_COUNT] = sizes.length;
     d[at + D_RAY_INPUTS] = rayInputs;
     d[at + D_RAY_ROWS] = rayAt ?? 0;
@@ -243,10 +261,48 @@ export class WasmBrainBank {
 
   // Frees the slot's brain block (a creature that left for good), so the slot holds no brain until set again.
   release(slot: number): void {
-    if (this.blocks.ptr(slot) === undefined) return;
     this.blocks.release(slot);
-    if (this.rayPtr[slot] !== undefined) this.arena.release(this.rayPtr[slot]!, this.rayBytes[slot]!);
+    this.freeRays(slot);
+    this.freeOut(slot);
+  }
+
+  // Each slot resource below is freed and its record cleared in one step, so no record names a freed block, whatever throws next. An empty slot is left as it is.
+  private freeOut(slot: number): void {
+    if (this.outPtr[slot] === undefined) return;
+    this.small.release(this.outPtr[slot]!, this.outBytes[slot]!);
+    this.outPtr[slot] = undefined;
+  }
+
+  // The slot's output vector of bytes: kept when the size is unchanged, else freed and taken again.
+  private placeOut(slot: number, bytes: number): number {
+    let at = this.outPtr[slot];
+    if (at !== undefined && this.outBytes[slot] !== bytes) {
+      this.freeOut(slot);
+      at = undefined;
+    }
+    at ??= this.small.alloc(bytes);
+    this.outPtr[slot] = at;
+    this.outBytes[slot] = bytes;
+    return at;
+  }
+
+  private freeRays(slot: number): void {
+    if (this.rayPtr[slot] === undefined) return;
+    this.arena.release(this.rayPtr[slot]!, this.rayBytes[slot]!);
     this.rayPtr[slot] = undefined;
+  }
+
+  // The slot's first-layer ray rows of bytes (none for 0): kept when the arena size class is unchanged, else freed and taken again.
+  private placeRays(slot: number, bytes: number): number | undefined {
+    let at = this.rayPtr[slot];
+    if (at !== undefined && Arena.round(this.rayBytes[slot]!) !== Arena.round(bytes)) {
+      this.freeRays(slot);
+      at = undefined;
+    }
+    if (at === undefined && bytes > 0) at = this.arena.alloc(bytes);
+    this.rayPtr[slot] = at;
+    this.rayBytes[slot] = bytes;
+    return at;
   }
 
   // Slides the live blocks of the chunk with the most hole down over its holes, so the run-order stream of weights has no gaps; onMove tells the owner of each moved slot.
@@ -254,7 +310,7 @@ export class WasmBrainBank {
     this.blocks.compact();
   }
 
-  // A block slid from `from` to `to`: copies it whole, moves the slot's descriptor and input and output addresses along and tells onMove.
+  // A block slid from `from` to `to`: copies it whole, moves the slot's descriptor and input address along (the output vector lives in the pool and stays) and tells onMove.
   private relocate(slot: number, from: number, to: number, bytes: number): void {
     this.kernel.f32.copyWithin(to >> 2, from >> 2, (from + bytes) >> 2);
     const shift = to - from;
@@ -262,9 +318,7 @@ export class WasmBrainBank {
     const w = (this.descPtr >> 2) + slot * DESC_WORDS;
     d[w + D_BLOCK] = to;
     d[w + D_INPUT] += shift;
-    d[w + D_OUTPUT] += shift;
     this.inFloat[slot] += shift >> 2;
-    this.outFloat[slot] += shift >> 2;
     this.onMove?.(slot);
   }
 
@@ -291,9 +345,13 @@ export class WasmBrainBank {
   // The address of the slot list of the next forwardRun (room for count slots), for a kernel to fill in place.
   runRegion(count: number): number {
     if (count > this.runCap) {
+      const cap = Math.max(64, 2 * this.runCap, count);
       if (this.runPtr !== NO_SLOT) this.arena.release(this.runPtr, this.runCap * 4);
-      this.runCap = Math.max(64, 2 * this.runCap, count);
-      this.runPtr = this.arena.alloc(this.runCap * 4);
+      this.runPtr = NO_SLOT; // no record names the freed block if the allocation throws; the next call tries again
+      this.runCap = 0;
+      this.fixedCount = 0; // fixRun's list went with the block
+      this.runPtr = this.arena.alloc(cap * 4);
+      this.runCap = cap;
     }
     return this.runPtr;
   }
@@ -302,6 +360,7 @@ export class WasmBrainBank {
   // The slots are run by block address instead of in the written order; each brain depends only on its own block, so the results are the same.
   forwardRun(count: number): void {
     if (count <= 0) return;
+    if (this.markPtr === NO_SLOT) this.allocMarks(); // after a refused allocation in ensureSlots
     this.copyOrder();
     if (this.stamp >= 255) { // the marks are bytes: clear them and start the stamps over
       new Uint8Array(this.kernel.memory.buffer, this.markPtr, this.descCap).fill(0);
@@ -320,8 +379,10 @@ export class WasmBrainBank {
     if (held > 0) { // with nothing to mirror the kernel places no slot, and forwardRun throws its usual error
       if (held > this.orderCap) {
         if (this.orderPtr !== NO_SLOT) this.arena.release(this.orderPtr, this.orderCap * 4);
+        this.orderPtr = NO_SLOT; // as in runRegion; the order is marked changed again, so the next call copies it
+        this.orderCap = 0;
+        try { this.orderPtr = this.arena.alloc(order.length * 4); } catch (e) { this.blocks.markOrderChanged(); throw e; }
         this.orderCap = order.length;
-        this.orderPtr = this.arena.alloc(this.orderCap * 4);
       }
       this.kernel.i32.set(order.subarray(0, held), this.orderPtr >> 2);
     }
@@ -339,9 +400,14 @@ export class WasmBrainBank {
       this.arena.release(this.descPtr, this.descCap * DESC_WORDS * 4);
     }
     if (this.markPtr !== NO_SLOT) this.arena.release(this.markPtr, this.descCap);
+    this.markPtr = NO_SLOT; // no record names the freed marks if the allocation throws; forwardRun makes them then
     this.descPtr = ptr;
     this.descCap = cap;
-    this.markPtr = this.arena.alloc(cap);
-    new Uint8Array(this.kernel.memory.buffer, this.markPtr, cap).fill(0);
+    this.allocMarks();
+  }
+
+  private allocMarks(): void {
+    this.markPtr = this.arena.alloc(this.descCap);
+    new Uint8Array(this.kernel.memory.buffer, this.markPtr, this.descCap).fill(0);
   }
 }

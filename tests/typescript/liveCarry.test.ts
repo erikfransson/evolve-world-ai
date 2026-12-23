@@ -1,6 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { carryAsk } from "../../server/src/admin.ts";
 import { CARRY_FILE, MAX_CARRY, MAX_CARRY_FILE_BYTES, NEXT_CARRY, REFUSED_CARRY, USED_CARRY, checkCarry, oldestInState, oldestInWorld } from "../../server/src/carry.ts";
@@ -15,10 +14,10 @@ import { Saves, openWorld } from "../../server/src/saves.ts";
 import { StateStore } from "../../server/src/state.ts";
 import { STARTER_MARK } from "../../src/typescript/src/live/add.ts";
 
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 const FOUNDERS = loadFounders(new URL("../../src/typescript/public/live-founders.json", import.meta.url).pathname);
-const tmp = (): string => mkdtempSync(join(tmpdir(), "evolve-carry-"));
+const tmp = (): string => scratchDir("evolve-carry-");
 const quiet = (): void => {};
 const freshConfig = () => {
   const c = smallConfig();

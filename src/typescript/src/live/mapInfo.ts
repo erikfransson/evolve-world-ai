@@ -67,7 +67,7 @@ const ROWS: Row[] = [
   { group: "Items", label: "Poison", svg: ITEM_SWATCHES.poison, note: (s) => (s.poisonDamage === undefined || s.poisonDamage >= POISON_LETHAL ? "one bite kills" : s.poisonDamage === 0 ? "harmless here" : `−${Math.round(s.poisonDamage)} energy a bite`) },
   { group: "Creatures", label: "Creature", svg: ITEM_SWATCHES.creature, note: () => "the fill is its energy, the colour its family" },
   { group: "Creatures", label: "Selected", svg: ITEM_SWATCHES.selected, note: () => "a white ring, and its rays when zoomed in" },
-  { group: "Creatures", label: "Family lit", svg: ITEM_SWATCHES.family, note: () => "a lineage picked in the list: the rest of the world dims" },
+  { group: "Creatures", label: "Family lit", svg: ITEM_SWATCHES.family, note: () => "a family picked in the list: the rest of the world dims" },
   { group: "Creatures", label: "Birth", svg: ITEM_SWATCHES.birth, note: () => "a ring where a child is born" },
 ];
 

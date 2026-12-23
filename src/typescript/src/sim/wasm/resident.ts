@@ -68,9 +68,8 @@ export class ResidentState implements CreatureState, Heading {
     const bytes = 8 * Math.max(1, count);
     if (bytes > this.unitBytes) {
       const bank = this.store.bank;
-      const old = this.unitBytes === 0 ? 0 : this.i[this.o * 2 + I.units]!;
-      if (old) bank.free(old, this.unitBytes);
-      const ptr = bank.alloc(bytes);
+      if (this.unitBytes > 0) { this.dropUnits(); this.i[this.o * 2 + I.unitCount] = 0; } // no units until the allocation below succeeds
+      const ptr = bank.small.alloc(bytes); // dense with the other creatures' units, so a step reads them from a few pages
       this.unitBytes = bytes;
       this.i[this.o * 2 + I.units] = ptr; // after the alloc, which may have replaced this.i
     }
@@ -83,7 +82,7 @@ export class ResidentState implements CreatureState, Heading {
 
   // Frees the units block, as a new row has none.
   dropUnits(): void {
-    if (this.unitBytes > 0) this.store.bank.free(this.i[this.o * 2 + I.units]!, this.unitBytes);
+    if (this.unitBytes > 0) this.store.bank.small.release(this.i[this.o * 2 + I.units]!, this.unitBytes);
     this.unitBytes = 0;
   }
 
@@ -119,9 +118,10 @@ export class Region {
 // The address of region r with room for bytes, moved to a larger block of bank when needed.
 export function growRegion(bank: WasmBrainBank, r: Region, bytes: number): number {
   if (bytes > r.cap) {
-    if (r.cap) bank.free(r.ptr, r.cap);
-    r.cap = Math.ceil(bytes * 1.25);
-    r.ptr = bank.alloc(r.cap);
+    const cap = Math.ceil(bytes * 1.25);
+    if (r.cap) { bank.free(r.ptr, r.cap); r.cap = 0; r.ptr = 0; } // the region owns nothing while the allocation below can throw; the next call tries again
+    r.ptr = bank.alloc(cap);
+    r.cap = cap;
   }
   return r.ptr;
 }
@@ -131,11 +131,12 @@ export class ResidentStore {
   i32 = new Int32Array(0);
   readonly bank: WasmBrainBank;
   private readonly states: ResidentState[] = [];
-  private readonly free: ResidentState[] = []; // released rows, handed out again by add before new ones are carved
+  private readonly free: ResidentState[] = []; // released rows as a min-heap by address: add hands out the lowest first, so the live rows stay packed in the lowest addresses
   private chunk = 0;
   private left = 0;
   readonly species: EngineConfig[] = []; // the configs the rows' species indices stand for, set by the Ecosystem
   readonly rebinders = new Set<() => void>(); // views of the memory held elsewhere (the Ecosystem's crowd): each is called to re-point after the memory grew
+  private readonly instances = new Map<Uint8Array, WebAssembly.Instance>(); // kernel instances over this memory, kept across reset(): they hold no state of their own
   moved = 0; // counts the times a region moved or the memory grew, so views of them can be kept until it changes
 
   constructor(bank: WasmBrainBank) {
@@ -155,7 +156,7 @@ export class ResidentStore {
 
   // A new row (all zero), a released one when there is one.
   add(): ResidentState {
-    const old = this.free.pop();
+    const old = this.popLowest();
     if (old) {
       this.f64.fill(0, old.o, old.o + ROW_F);
       old.alive = true;
@@ -175,7 +176,38 @@ export class ResidentStore {
   // Takes back the row of a creature that is dropped; its state must not be used after this.
   release(s: ResidentState): void {
     s.dropUnits();
-    this.free.push(s);
+    this.pushFree(s);
+  }
+
+  private pushFree(s: ResidentState): void {
+    const h = this.free;
+    let i = h.length;
+    h.push(s);
+    while (i > 0) {
+      const up = (i - 1) >> 1;
+      if (h[up]!.ptr <= s.ptr) break;
+      h[i] = h[up]!;
+      i = up;
+    }
+    h[i] = s;
+  }
+
+  private popLowest(): ResidentState | undefined {
+    const h = this.free;
+    const top = h[0];
+    const last = h.pop();
+    if (top === undefined || last === undefined || h.length === 0) return top;
+    let i = 0;
+    for (;;) {
+      let c = 2 * i + 1;
+      if (c >= h.length) break;
+      if (c + 1 < h.length && h[c + 1]!.ptr < h[c]!.ptr) c++;
+      if (h[c]!.ptr >= last.ptr) break;
+      h[i] = h[c]!;
+      i = c;
+    }
+    h[i] = last;
+    return top;
   }
 
   // The address of region r with room for bytes, moved to a larger block when needed.
@@ -184,6 +216,14 @@ export class ResidentStore {
     growRegion(this.bank, r, bytes);
     if (r.cap !== before) this.moved++;
     return r.ptr;
+  }
+
+  // The instance of a stateless kernel over this store's memory, made once per bytes. The first make wins, so the imports must not vary between calls for the same module.
+  // Check for each new kernel that it keeps no state of the previous owner across a reset. crowd.wat and members.wat keep none, and a global set once per runtime, like the stepper's, is fine.
+  instanceOf(bytes: Uint8Array, make: () => WebAssembly.Instance): WebAssembly.Instance {
+    let instance = this.instances.get(bytes);
+    if (!instance) this.instances.set(bytes, (instance = make()));
+    return instance;
   }
 
   // Forgets every row, after the bank was reset; creatures of the previous owner must be gone.

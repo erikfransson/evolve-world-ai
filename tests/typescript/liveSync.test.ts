@@ -1,7 +1,4 @@
 // @vitest-environment node
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 // @ts-expect-error the web tsconfig finds no types for the server's ws
 import { WebSocket } from "../../server/node_modules/ws/wrapper.mjs";
 import { startAdmin } from "../../server/src/admin.ts";
@@ -20,7 +17,7 @@ import { decodeDetail, encodeDetail } from "../../src/typescript/src/live/detail
 import { HIDDEN_CLOSE_MS, LiveLink, cleanStats, historyAxis } from "../../src/typescript/src/live/connection.ts";
 import { LiveScene } from "../../src/typescript/src/live/scene.ts";
 import type { ThinkPool } from "../../src/typescript/src/worker/ecoPool.ts";
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 // Findings of the v2 review: message order, full item sets, frame numbering, stalled and failing ticks, selection under the rate limit.
 type Limits = typeof LIMITS;
@@ -259,7 +256,7 @@ describe("failing ticks", () => {
   // Red without the check: a world whose ticks fail was written over the last good save.
   it("does not save a world whose ticks are failing", async () => {
     const world = grown();
-    const store = new StateStore(mkdtempSync(join(tmpdir(), "evolve-sync-")));
+    const store = new StateStore(scratchDir("evolve-sync-"));
     const saves = new Saves(world, store);
     world.failedTicks = 3;
     await expect(saves.save()).rejects.toThrow(/failing/);
@@ -305,14 +302,19 @@ describe("failing ticks", () => {
     while (performance.now() - t < ms);
   };
 
-  // Red with setTimeout(loop, 0) on the behind path: each slice then waited for a 1 ms timer (at most about 300 slices in 300 ms).
+  // Red with setTimeout(loop, 0) on the behind path: time stands still for timers here, so the loop would stop after its first slice.
   it("runs the next slice at once while behind, without a timer sleep", async () => {
-    let slices = 0;
-    const d = driver(async () => (slices++, 0));
-    await wait(300);
-    d.stop();
-    await d.stopped;
-    expect(slices).toBeGreaterThan(1000);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      let slices = 0;
+      const d = driver(async () => (slices++, 0));
+      for (let turn = 0; turn < 100; turn++) await new Promise((done) => setImmediate(done));
+      expect(slices).toBeGreaterThanOrEqual(100); // one a turn of the event loop
+      d.stop();
+      await d.stopped;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Red with a microtask or synchronous loop on the behind path: sockets and timers were never served while the world was behind.
@@ -365,9 +367,10 @@ describe("failing ticks", () => {
 
   // The server loop on a mocked clock: each tick costs `cost` ms, and after each slice the clock moves by the wait advance returns
   // (0 while behind: runTicks goes on at once). Returns the simulated seconds per wall second and the ticks run.
-  async function paced(cost: number, seconds: number, world = grown(), stallMs = 0): Promise<{ speed: number; ticks: number }> {
+  async function paced(cost: number, seconds: number, stallMs = 0): Promise<{ speed: number; ticks: number }> {
     let clock = performance.now();
     vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const world = grown(); // on the mocked clock: on the real one, the time a busy machine takes to grow it is owed as ticks
     let ticks = 0;
     world.eco.step = () => {
       clock += cost;
@@ -403,18 +406,17 @@ describe("failing ticks", () => {
 
   // Red without the cap in advance: a 10 s stall owed 900 ticks, run back to back once the ticks got cheap again.
   it("holds the catch-up to maxCatchUpS after a stall", async () => {
-    const world = grown();
-    const { ticks } = await paced(2, 2, world, 10_000);
-    const cap = LIMITS.maxCatchUpS / world.config.dt;
-    expect(ticks).toBeLessThanOrEqual(Math.ceil((2 * LIVE.speed) / world.config.dt + cap + 1));
-    expect(ticks).toBeGreaterThan((2 * LIVE.speed) / world.config.dt); // the owed ticks did run, up to the cap
+    const { dt } = smallConfig();
+    const { ticks } = await paced(2, 2, 10_000);
+    expect(ticks).toBeLessThanOrEqual(Math.ceil((2 * LIVE.speed) / dt + LIMITS.maxCatchUpS / dt + 1));
+    expect(ticks).toBeGreaterThan((2 * LIVE.speed) / dt); // the owed ticks did run, up to the cap
   });
 
   // Ticks of 40 ms (a slice is one tick, as at 12000 creatures on a slow host): pings and admin messages are answered within about a slice.
   it("answers a viewer's ping and the admin within a bounded time while behind with slow ticks", async () => {
     const port = 62540;
     await serve(port);
-    const dir = mkdtempSync(join(tmpdir(), "evolve-sync-"));
+    const dir = scratchDir("evolve-sync-");
     const world = grown();
     const admin = startAdmin("127.0.0.1", 62541, "tok", { eco: world.eco, whenIdle: <T>(fn: () => T): Promise<T> => Promise.resolve(fn()) }, dir, dir, {}, { pause() {}, resume() {}, paused: () => false, saveNow: async () => "", listSaves: () => [], loadSave: async () => "", stop() {}, blankName: async () => 0, renameName: async () => 0, reset: async () => "" });
     const d = driver(async () => (spin(40), 0));
@@ -512,7 +514,7 @@ describe("admin load", () => {
   // Red without the handler: the rejection went unhandled (with main.ts's handler, the server would exit).
   it("answers with an error when the saved settings cannot be applied after a load", async () => {
     const world = grown();
-    const dir = mkdtempSync(join(tmpdir(), "evolve-sync-"));
+    const dir = scratchDir("evolve-sync-");
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
     const flaky = { eco: world.eco, whenIdle: <T>(_fn: () => T): Promise<T> => Promise.reject(new Error("idle failed")) };

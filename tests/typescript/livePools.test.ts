@@ -1,16 +1,15 @@
 // @vitest-environment node
-import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_POOL, MAX_POOL_WEIGHTS, MAX_POOLS_FILE_BYTES, mostCopies } from "../../server/src/config.ts";
 import { loadFounders, loadPools, parsePools } from "../../server/src/founders.ts";
 import type { SeedFounder } from "../../server/src/founders.ts";
 import { LiveWorld } from "../../server/src/liveWorld.ts";
 
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 const FOUNDERS = loadFounders(new URL("../../src/typescript/public/live-founders.json", import.meta.url).pathname);
-const tmp = (): string => mkdtempSync(join(tmpdir(), "evolve-pools-"));
+const tmp = (): string => scratchDir("evolve-pools-");
 // Variant v of a founder: its genome with every weight shifted by v / 1000, so each variant is told apart by its first weight.
 const variant = (f: SeedFounder, v: number): number[] => Array.from(f.genome, (w) => Math.round((w + v / 1000) * 1e6) / 1e6);
 const pools = (f: SeedFounder, k: number) => ({ version: 1, pools: { [f.id]: Array.from({ length: k }, (_, v) => variant(f, v + 1)) } });

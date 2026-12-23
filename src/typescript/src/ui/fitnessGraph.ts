@@ -1,10 +1,7 @@
 import type { GenerationStat } from "../sim/history.ts";
 import { fitCanvas, graphFont } from "./canvas.ts";
-import { AXIS, LABEL, OTHER } from "./palette.ts";
+import { themeColors } from "./themeColors.ts";
 
-const BEST_COLOR = "#3ddc97";
-const MEAN_COLOR = OTHER;
-const WATCH_COLOR = "#e6f4ea";
 const PAD = { left: 40, right: 8, top: 16, bottom: 19 }; // CSS px
 
 // Best and mean fitness against generation. Clicking picks a generation; it redraws only when the data or the marker changes.
@@ -70,6 +67,7 @@ export class FitnessGraph {
     ctx.clearRect(0, 0, this.canvas.clientWidth, this.canvas.clientHeight);
     const plot = this.plot();
     if (plot.w <= 0 || plot.h <= 0) return;
+    const c = themeColors();
     const stats = this.stats;
     const last = this.lastGeneration();
     let top = 1;
@@ -78,8 +76,8 @@ export class FitnessGraph {
     const py = (v: number): number => plot.y + plot.h - (v / top) * plot.h;
 
     ctx.font = graphFont();
-    ctx.fillStyle = LABEL;
-    ctx.strokeStyle = AXIS;
+    ctx.fillStyle = c.label;
+    ctx.strokeStyle = c.axis;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(plot.x, plot.y);
@@ -98,7 +96,7 @@ export class FitnessGraph {
     ctx.fillText(`${last}`, plot.x + plot.w, plot.y + plot.h + 3);
     if (stats.length === 0) return;
 
-    ctx.fillStyle = AXIS; // ticks mark the generations that can be watched
+    ctx.fillStyle = c.axis; // ticks mark the generations that can be watched
     for (const g of this.kept) ctx.fillRect(px(g) - 0.5, plot.y + plot.h, 1, 3);
 
     const line = (color: string, value: (s: GenerationStat) => number): void => {
@@ -109,18 +107,18 @@ export class FitnessGraph {
       if (stats.length === 1) ctx.lineTo(px(0) + 1, py(value(stats[0]!)));
       ctx.stroke();
     };
-    line(MEAN_COLOR, (s) => s.mean);
-    line(BEST_COLOR, (s) => s.best);
+    line(c.train, (s) => s.mean);
+    line(c.best, (s) => s.best);
 
     const w = this.watched;
     if (w !== null && w < stats.length) {
-      ctx.strokeStyle = WATCH_COLOR;
+      ctx.strokeStyle = c.text;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(px(w), plot.y);
       ctx.lineTo(px(w), plot.y + plot.h);
       ctx.stroke();
-      ctx.fillStyle = WATCH_COLOR;
+      ctx.fillStyle = c.text;
       ctx.beginPath();
       ctx.arc(px(w), py(stats[w]!.best), 3, 0, 2 * Math.PI);
       ctx.fill();

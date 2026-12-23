@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pageBody } from "./pageLoader.ts";
 import { litLabel, litSwitches, syncLitChip } from "../../src/typescript/src/live/litChip.ts";
+import { initDock } from "../../src/typescript/src/ui/dock.ts";
 import { initCard } from "../../src/typescript/src/ui/overlays.ts";
 
 describe("lit family switch-off on the Selected card", () => {
   const page = (): HTMLElement => {
-    const html = readFileSync(join(process.cwd(), "live/index.html"), "utf8"); // vitest runs from src/typescript
-    document.body.innerHTML = html.slice(html.indexOf("<body>") + 6, html.indexOf("</body>")).replace(/<script[\s\S]*?<\/script>/g, "");
+    document.body.innerHTML = pageBody("live");
     return document.getElementById("litFamily")!;
   };
 
@@ -34,6 +35,8 @@ describe("lit family switch-off on the Selected card", () => {
   // A folded Selected card hides its body, and the switch-off there with it: the chip carries its own copy.
   it("stays reachable when the Selected card is folded", () => {
     page();
+    initDock(document.querySelector<HTMLElement>(".layout")!, "t.dock").show("creature"); // the World tab has a switch-off of its own, "Show all" on the Families card
+    expect(document.querySelector("#paneWorld #lineageCard .lin-clear")).not.toBeNull();
     const card = document.getElementById("selectedCard")!;
     localStorage.removeItem("t.selected");
     initCard(card, "t.selected", false);

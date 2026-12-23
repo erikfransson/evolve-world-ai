@@ -1,5 +1,5 @@
 import { mapSpec } from "../sim/maps/index.ts";
-import { packMap } from "../sim/maps/mapParts.ts";
+import { packMapForDrawing } from "../sim/maps/mapParts.ts";
 import type { MapParts } from "../sim/maps/mapParts.ts";
 import { mapTerrain } from "../sim/terrain.ts";
 import { rockGeometry } from "../ui/rockOutline.ts";
@@ -19,8 +19,9 @@ self.onmessage = (e: MessageEvent<MapIn>) => {
     if (!spec) return post({ ok: false, message: "unknown map" });
     const t0 = performance.now();
     const terrain = mapTerrain(spec.name, spec.width, spec.height);
-    const shared = packMap(terrain)!;
-    const parts = { rock: shared.rock, ground: shared.ground.slice(), food: shared.food.slice(), poison: shared.poison.slice(), ...(shared.paint ? { paint: shared.paint.slice() } : {}), ...(shared.winter ? { winter: shared.winter.slice() } : {}) }; // copies, since the worker's cached Terrain keeps its own
+    const shared = packMapForDrawing(terrain)!; // the page draws it: the wash is made here, on first read
+    const paint = shared.paint;
+    const parts = { rock: shared.rock, ground: shared.ground.slice(), food: shared.food.slice(), poison: shared.poison.slice(), ...(paint ? { paint: paint.slice() } : {}), ...(shared.winter ? { winter: shared.winter.slice() } : {}) }; // copies, since the worker's cached Terrain keeps its own
     const outlines = rockGeometry(terrain);
     const buffers = [parts.rock.buffer, parts.ground.buffer, parts.food.buffer, parts.poison.buffer, ...(parts.paint ? [parts.paint.buffer] : []), ...(parts.winter ? [parts.winter.buffer] : []), outlines.bodyLoops.buffer, outlines.loopPoints.buffer, outlines.points.buffer];
     post({ ok: true, ...parts, outlines, ms: Math.round(performance.now() - t0)}, buffers);

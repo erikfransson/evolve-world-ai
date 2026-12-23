@@ -1,5 +1,6 @@
 import type { SnapshotViews } from "../worker/ecoProtocol.ts";
 import type { Detail } from "./detail.ts";
+import { IdSlots } from "./idSlots.ts";
 import { ItemMirror } from "./items.ts";
 import type { CreatureFrame, Delta, ItemsSnapshot, WireEvent } from "./protocol.ts";
 
@@ -43,6 +44,7 @@ export class LiveScene {
   private queue: Entry[] = [];
   private itemsTick = -Infinity; // tick of the last full item set applied: older item changes are already in it
   private shownKey = -1; // membership signature of the last sample, to tell callers when creatures appeared
+  private readonly shown = new IdSlots(); // push's id -> view slot table, kept to reuse its arrays
   readonly items = new ItemMirror();
   readonly views: SnapshotViews;
   fullEnergy = 1;
@@ -173,13 +175,13 @@ export class LiveScene {
       this.fromH = new Float32Array(size);
       this.appear = new Float64Array(size);
     }
-    const shown = new Map<number, number>();
+    const shown = this.shown;
+    shown.reset(v.count);
     for (let i = 0; i < v.count; i++) shown.set(v.ids[i]! >>> 0, i); // the views hold ids as i32, the frame as u32
-    const ghostUntil = new Map(this.ghosts.map((g) => [g.id, g.until]));
+    const ghostUntil = this.ghosts.length ? new Map(this.ghosts.map((g) => [g.id, g.until])) : null;
     for (let i = 0; i < f.count; i++) {
-      const slot = shown.get(f.ids[i]!);
-      if (slot !== undefined) {
-        shown.delete(f.ids[i]!);
+      const slot = shown.take(f.ids[i]!);
+      if (slot >= 0) {
         this.fromX[i] = v.x[slot]!;
         this.fromY[i] = v.y[slot]!;
         this.fromH[i] = v.heading[slot]!;
@@ -194,7 +196,7 @@ export class LiveScene {
     }
     // On screen but not in the frame: died before f.tick. Drawn where they are until the timeline reaches it, so they leave as the frame says.
     const ghosts: LiveScene["ghosts"] = [];
-    for (const [id, i] of shown) ghosts.push({ id, x: v.x[i]!, y: v.y[i]!, heading: v.heading[i]!, energy: v.energy[i]!, hue: v.hue[i]!, age: v.age[i]!, founder: v.founder[i]!, until: ghostUntil.get(id) ?? f.tick });
+    shown.leftovers((id, i) => ghosts.push({ id, x: v.x[i]!, y: v.y[i]!, heading: v.heading[i]!, energy: v.energy[i]!, hue: v.hue[i]!, age: v.age[i]!, founder: v.founder[i]!, until: ghostUntil?.get(id) ?? f.tick }));
     this.ghosts = ghosts;
     this.to = f;
     this.t0 = nowMs;

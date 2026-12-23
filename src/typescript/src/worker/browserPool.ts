@@ -9,9 +9,13 @@ import { gentleController, idleMs } from "./pacer.ts";
 import type { DutyController } from "./pacer.ts";
 import { ThinkPool } from "./ecoPool.ts";
 import type { HelperIn, HelperOut } from "./ecoPool.ts";
+import type { CriticJob, CriticRunner } from "../sim/rl/criticTrain.ts";
+import { criticRunner } from "./criticRunner.ts";
+import type { CriticReply } from "./criticRunner.ts";
 import type { Port } from "./port.ts";
+import { LeaguePool, inlineLeaguePort } from "./leaguePool.ts";
 import { RlPool, inlineRlPort } from "./rlPool.ts";
-import type { RlDone, RlJob, RlSetup } from "./rlPool.ts";
+import type { RlSetup } from "./rlPool.ts";
 
 // A requested thread count held to 0..min(cores, 16); NaN counts as 0.
 export function clampThreads(n: number): number {
@@ -125,15 +129,35 @@ function makeBrowserEvaluator(config: SimConfig, threads: number): BrowserEvalua
   return new BrowserEvaluator(config, new PoolEvaluator(config, workers));
 }
 
-// Pool of nested RL helper workers, or the worker's own thread when one is wanted or nested workers cannot be spawned or loaded.
-export function createBrowserRlPool(setup: RlSetup, threads = defaultThreads(navigator.hardwareConcurrency || 2)): RlPool {
-  let ports = [inlineRlPort()];
+// Ports to nested helper workers, or to the worker's own thread when one is wanted or nested workers cannot be spawned.
+function portsOrInline<In, Out>(threads: number, spawn: () => Worker, what: string, inline: () => Port<In, Out>): Port<In, Out>[] {
   if (threads > 1 && typeof Worker !== "undefined") {
     try {
-      ports = browserPorts<RlJob, RlDone>(threads, () => new Worker(new URL("./rlHelperWorker.ts", import.meta.url), { type: "module" }), "RL helper");
+      return browserPorts(threads, spawn, what);
     } catch (error) {
       console.warn("Nested workers unavailable, running serially:", error);
     }
   }
-  return new RlPool(ports, setup);
+  return [inline()];
+}
+
+// Pool of nested RL helper workers. It moves to the worker's own thread when they cannot be loaded, as the league pool does.
+export function createBrowserRlPool(setup: RlSetup, threads = defaultThreads(navigator.hardwareConcurrency || 2)): RlPool {
+  return new RlPool(portsOrInline(threads, () => new Worker(new URL("./rlHelperWorker.ts", import.meta.url), { type: "module" }), "RL helper", inlineRlPort), setup);
+}
+
+// Pool of nested league helper workers for the Self-play tab.
+export function createBrowserLeaguePool(threads: number): LeaguePool {
+  return new LeaguePool(portsOrInline(threads, () => new Worker(new URL("./leagueHelperWorker.ts", import.meta.url), { type: "module" }), "league helper", inlineLeaguePort), inlineLeaguePort);
+}
+
+// A nested worker for Critic.setRunner beside a pool of `threads` helpers, or null (train on the worker's own thread) as for the pools. The critic trains on this thread when it fails to load.
+export function createBrowserCriticRunner(threads: number): CriticRunner | null {
+  if (threads <= 1 || typeof Worker === "undefined") return null;
+  try {
+    return criticRunner(browserPorts<CriticJob, CriticReply>(1, () => new Worker(new URL("./criticHelperWorker.ts", import.meta.url), { type: "module" }), "critic helper")[0]!);
+  } catch (error) {
+    console.warn("Nested workers unavailable, training the critic serially:", error);
+    return null;
+  }
 }

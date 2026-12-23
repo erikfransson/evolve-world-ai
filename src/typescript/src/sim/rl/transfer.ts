@@ -35,16 +35,16 @@ export function batteryEnvs(): BatteryEnv[] {
   ];
 }
 
-export const METRICS = ["survival", "died", "foodPerMin", "firstFood", "clearTime", "poisonPerMin", "poisonEnergy", "energy"] as const;
+export const METRICS = ["survival", "died", "foodPerMin", "firstFood", "clearTime", "poisonPerMin", "poisonEnergy", "energy", "zeroFood"] as const;
 export type Metric = (typeof METRICS)[number];
 export const MIN_ALIVE_SECONDS = 5; // floor under the per-minute rates, so a creature dead at once does not divide by ~0
 
-// One episode as the metrics: survival is the share of the episode lived, rates are per minute alive, firstFood is seconds to the first bite and clearTime seconds to eating every item (the episode length when none; survival counts a cleared episode as lived).
+// One episode as the metrics: zeroFood is 1 when the learner died without eating anything, survival is the share of the episode lived, rates are per minute alive, firstFood is seconds to the first bite and clearTime seconds to eating every item (the episode length when none; survival counts a cleared episode as lived).
 export function transferEpisode(env: EnvSpec, learner: Learner, seed: number, pool: readonly PoolEntry[] | null, library: Library): Record<Metric, number> {
   const r = runEpisode(env, learner, seed, pool, library);
   const total = variantFor(env, seed).seconds;
   const minutes = Math.max(r.elapsed, MIN_ALIVE_SECONDS) / 60; // really played, not the cleared episode's full length
-  return { survival: r.seconds / total, died: r.died, foodPerMin: r.food / minutes, poisonPerMin: r.poison / minutes, poisonEnergy: r.poisonEnergy, firstFood: r.firstFood < 0 ? total : r.firstFood, clearTime: r.clearTime < 0 ? total : r.clearTime, energy: r.energy };
+  return { survival: r.seconds / total, died: r.died, foodPerMin: r.food / minutes, poisonPerMin: r.poison / minutes, poisonEnergy: r.poisonEnergy, firstFood: r.firstFood < 0 ? total : r.firstFood, clearTime: r.clearTime < 0 ? total : r.clearTime, energy: r.energy, zeroFood: r.died && r.food === 0 ? 1 : 0 };
 }
 
 export type PerSeed = Record<Metric, number[]>; // one env, seeds in order
@@ -91,7 +91,8 @@ const seedCount = (g: GenomeResult): number => Object.values(g.envs)[0]?.surviva
 
 // Per metric, the mean over the given envs of each seed's value (envs weighted equally).
 function overEnvs(g: GenomeResult, ids: readonly string[], metric: Metric): number[] {
-  return Array.from({ length: seedCount(g) }, (_, s) => mean(ids.map((id) => g.envs[id]![metric][s]!)));
+  const absent = ids.some((id) => !g.envs[id]![metric]); // an older baseline file lacks newer metrics: report NaN
+  return Array.from({ length: seedCount(g) }, (_, s) => (absent ? NaN : mean(ids.map((id) => g.envs[id]![metric][s]!))));
 }
 
 export interface Summary {

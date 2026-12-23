@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { liveConfig } from "../../server/src/config.ts";
 import type { EcoConfig } from "../../src/typescript/src/sim/ecoConfig.ts";
 
@@ -11,3 +14,16 @@ export function smallConfig(): EcoConfig {
   c.eco.wasm = false;
   return c;
 }
+
+// A temp folder that is removed when the test file ends, also after a failed test (a failed removal is ignored).
+const scratch: string[] = [];
+export function scratchDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratch.push(dir);
+  return dir;
+}
+afterAll(() => {
+  for (const dir of scratch.splice(0)) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+});

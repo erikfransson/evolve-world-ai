@@ -71,7 +71,8 @@ const MAX_BINARY = 4 * 1024 * 1024; // the largest message it accepts at all
 const MAX_LINEAGES = 32; // per population line (the server sends at most 8)
 const PING_EVERY_MS = 20_000; // the page's keep-alive text
 const CHROME_ARGS = ["--js-flags=--max-old-space-size=2048", ...(P.lna ? ["--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessChecks,BlockInsecurePrivateNetworkRequests"] : [])];
-const HIDE_CSS = `.banner,.panel,.ov-stack,.zoom,#emptyNote,#entry,#worldLoading,.entry-live,.info{display:none!important}
+// .ov-stack and .zoom are the released page up to 0.11, .zoom-keys, .ov-legend and .dock-toggle the page after it.
+const HIDE_CSS = `.banner,.panel,.ov-stack,.zoom,.zoom-keys,.ov-legend,.dock-toggle,#emptyNote,#entry,#worldLoading,.entry-live,.info{display:none!important}
 html,body{overflow:hidden!important;height:100%!important;margin:0!important}
 .layout.live{position:fixed!important;inset:0!important;padding:0!important;margin:0!important;height:100vh!important;min-height:0!important}
 .stage{position:fixed!important;inset:0!important}
@@ -427,7 +428,7 @@ async function loadPage(gen = chromeGen) { // throws when a close cancels it, be
   if (P.framing !== "c") { // the chip moves inside the world rectangle's top-right corner, an even inset from the top and right border lines
     const z = Math.min(F.w / hello.width, F.h / hello.height) * 0.96, ww = hello.width * z, wh = hello.height * z;
     const top = (F.h - wh) / 2 + P.chipInsetCss, right = (F.w - ww) / 2 + P.chipInsetCss;
-    await page.addStyleTag({ content: `#timer{top:${top.toFixed(2)}px!important;right:${right.toFixed(2)}px!important;left:auto!important}` }); live();
+    await page.addStyleTag({ content: `#timer{position:fixed!important;top:${top.toFixed(2)}px!important;right:${right.toFixed(2)}px!important;left:auto!important}` }); live();
   }
   const c = await computeCrop(); live();
   crop = c;

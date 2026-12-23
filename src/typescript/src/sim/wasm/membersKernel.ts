@@ -34,7 +34,7 @@ export class WasmMembers {
 
   static create(store: ResidentStore): WasmMembers | null {
     try {
-      const instance = new WebAssembly.Instance(compiled(MEMBERS_BYTES), { brain: { mem: store.bank.memory } });
+      const instance = store.instanceOf(MEMBERS_BYTES, () => new WebAssembly.Instance(compiled(MEMBERS_BYTES), { brain: { mem: store.bank.memory } }));
       return new WasmMembers(store, instance.exports as MembersExports);
     } catch {
       return null;

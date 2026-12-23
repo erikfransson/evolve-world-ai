@@ -116,17 +116,37 @@ export class SenseKernels {
     return this.brains.f32.subarray(at, at + c.brain.sizes[0]!);
   }
 
+  // Copies the creature's brain input from the last batch into out[offset ..], for a caller that runs its own policy on many creatures (crowdRollout).
+  readInput(c: Creature, out: Float32Array, offset = 0): void {
+    const at = this.brains.inputAt(c.kernelSlot);
+    out.set(this.brains.f32.subarray(at, at + c.brain.sizes[0]!), offset);
+  }
+
+  // Where the creature's outputs start in f32 (read fresh after each batch, as a block move changes it).
+  outputAt(c: Creature): number {
+    return this.brains.outputAt(c.kernelSlot);
+  }
+
   // Gives a resident creature (see ResidentStore) its brain slot and tells its row where the kernels find it. The Creature calls it when made and on each
   // reset; the creature's brain then stays in its slot and a tick needs no per-creature slot work.
   attach(c: Creature, genome: Genome = c.brain.genome, sizes: readonly number[] = c.brain.sizes): void {
-    if (c.kernelOwner !== this) {
-      c.kernelOwner = this;
-      c.kernelSlot = this.freeSlots.pop() ?? this.nextSlot++;
+    const held = c.kernelOwner === this;
+    const slot = held ? c.kernelSlot : this.freeSlots.pop() ?? this.nextSlot++;
+    try {
+      this.brains.set(slot, sizes, genome, Math.min(c.plan.rayCount * this.stride, sizes[0]!));
+    } catch (e) {
+      if (!held) this.freeSlots.push(slot); // a refused grow leaves the slot empty: the next creature takes it
+      throw e;
     }
-    const slot = c.kernelSlot;
-    this.brains.set(slot, sizes, genome, Math.min(c.plan.rayCount * this.stride, sizes[0]!));
+    c.kernelOwner = this;
+    c.kernelSlot = slot;
     c.brain.lendTo(this.brains, slot, sizes, genome); // the block now holds the weights
-    this.senser.setOffsets(slot, c);
+    try {
+      this.senser.setOffsets(slot, c);
+    } catch (e) {
+      this.dropBrain(c); // a refused grow: the creature is not admitted, so no run-order block is left without an owner (a compaction would move it and find none)
+      throw e;
+    }
     this.owners[slot] = c;
     this.bindBrain(c, slot);
     c.resident!.rayLength = c.plan.rayLength;
@@ -141,6 +161,12 @@ export class SenseKernels {
   // Frees what a creature that is dropped (not kept for reuse) holds here, its brain block, offset table and row, and keeps its slot and row for the next creature.
   release(c: Creature): void {
     if (c.kernelOwner !== this) return;
+    this.dropBrain(c);
+    if (c.resident) this.store.release(c.resident);
+  }
+
+  // The slot part of release: the brain block, the offset table and the owner, leaving the creature's row alone.
+  private dropBrain(c: Creature): void {
     const slot = c.kernelSlot;
     c.brain.own(); // before the block goes
     this.brains.release(slot);
@@ -149,7 +175,6 @@ export class SenseKernels {
     this.freeSlots.push(slot);
     c.kernelOwner = null;
     c.kernelSlot = -1;
-    if (c.resident) this.store.release(c.resident);
   }
 
   // run for resident creatures given as their row addresses and crowd indices, in brain run order: the fill kernel builds the records

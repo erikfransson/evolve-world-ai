@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { decodeMapAsset, encodeMapAsset, mapLoader, terrainFromAsset } from "../../src/typescript/src/live/mapAsset.ts";
+import { encodeMapAsset, mapLoader, terrainFromAsset } from "../../src/typescript/src/live/mapAsset.ts";
+import { decodeMapAsset } from "../../src/typescript/src/live/mapFormat.ts";
 import { MAP_FILES } from "../../src/typescript/src/live/mapFiles.ts";
 import { builtHash, builtMap, mapSpec } from "../../src/typescript/src/sim/maps/index.ts";
 import { packMap } from "../../src/typescript/src/sim/maps/mapParts.ts";

@@ -2,8 +2,7 @@
 // @ts-expect-error the web tsconfig finds no types for the server's ws
 import { WebSocket } from "../../server/node_modules/ws/wrapper.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startAdmin } from "../../server/src/admin.ts";
 import { loadFounders } from "../../server/src/founders.ts";
@@ -12,10 +11,10 @@ import { LiveWorld } from "../../server/src/liveWorld.ts";
 import { MAX_KEPT_RESETS, Saves, openWorld } from "../../server/src/saves.ts";
 import { SEED_FILE, StateStore } from "../../server/src/state.ts";
 
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 const FOUNDERS = loadFounders(new URL("../../src/typescript/public/live-founders.json", import.meta.url).pathname);
-const tmp = (): string => mkdtempSync(join(tmpdir(), "evolve-reset-"));
+const tmp = (): string => scratchDir("evolve-reset-");
 const freshConfig = () => {
   const c = smallConfig();
   c.eco.initialPopulation = 0; // as liveConfig: a fresh world is seeded with the founders
@@ -72,7 +71,7 @@ describe("admin reset", () => {
     expect(again.eco.tick).toBe(next.eco.tick);
     expect(again.seedCopies).toBe(25);
     expect(again.hello(100).summary.seedCopies).toBe(25);
-  });
+  }, 60_000); // it opens three worlds, 10 s on an idle laptop
 
   it("refuses copies that are not whole, below 1, or past the room below the birth reserve, moving nothing and saving on", async () => {
     const dir = tmp();
@@ -178,7 +177,7 @@ describe("admin reset", () => {
       };
       const stranger = await open();
       stranger.ws.send(JSON.stringify({ t: "reset", copies: 200 }));
-      expect(await stranger.closed).toBe(1008);
+      expect(await stranger.closed).toBe(1006); // terminated, not closed politely
       const owner = await open();
       owner.ws.send(JSON.stringify({ t: "auth", token: "tok" }));
       for (const copies of ["200", 1.5, null, [200], { n: 1 }]) owner.ws.send(JSON.stringify({ t: "reset", copies }));

@@ -58,7 +58,7 @@ export class MapWeights implements SpawnField {
   readonly rows: number;
   readonly food: Uint8Array;
   readonly poison: Uint8Array;
-  readonly paint: Uint8Array | null; // RGBA per node, a map's colour wash (looks only), or null
+  private paintSource: Uint8Array | null | (() => Uint8Array | null); // the grid, or what makes it on first read
   readonly winter: Uint8Array | null; // per node the share of the food weight left at mid-winter (255 is all), or null for a map without winter ground
   readonly maxFood: number;
   readonly maxPoison: number;
@@ -71,15 +71,21 @@ export class MapWeights implements SpawnField {
   private caps: CapStats | null = null; // made by the first use of the caps, which only the thread that counts items needs
   private loss = -1; // winterLoss, made on first use: ItemEconomy's constructor reads it, so a world's start pays it and no tick or drawing page does
 
+  // RGBA per node, a map's colour wash (looks only, only tintPixels reads it), or null for a map without paint. A builder passes a function that makes it, so a process that never draws never pays for it.
+  get paint(): Uint8Array | null {
+    if (typeof this.paintSource === "function") this.paintSource = this.paintSource();
+    return this.paintSource;
+  }
+
   // blocked: whether a point is under rock, for the open share of the cap cells.
-  constructor(ground: GroundField, food: Uint8Array, poison: Uint8Array, blocked: (x: number, y: number) => boolean, paint: Uint8Array | null = null, winter: Uint8Array | null = null) {
+  constructor(ground: GroundField, food: Uint8Array, poison: Uint8Array, blocked: (x: number, y: number) => boolean, paint: Uint8Array | null | (() => Uint8Array | null) = null, winter: Uint8Array | null = null) {
     this.cell = ground.cell;
     this.cols = ground.cols;
     this.rows = ground.rows;
     this.inv = 1 / ground.cell;
     this.food = food;
     this.poison = poison;
-    this.paint = paint;
+    this.paintSource = paint;
     this.winter = winter;
     this.blocked = blocked;
     this.maxFood = food.reduce((m, v) => Math.max(m, v), 0);

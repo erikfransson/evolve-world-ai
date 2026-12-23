@@ -1,13 +1,12 @@
 // @vitest-environment node
-import { mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { LIMITS } from "../../server/src/config.ts";
 import { LiveWorld } from "../../server/src/liveWorld.ts";
 import { STOP_BUDGET_MS, STOP_PACK_MS, Saves, stopVerifyMs } from "../../server/src/saves.ts";
 import { PACK_TIMEOUT_MS, TooBig, VERIFY_TIMEOUT_MS, WorkerFailed } from "../../server/src/saveParse.ts";
 import { StateStore } from "../../server/src/state.ts";
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 // packSave is replaced by a script of outcomes; "real" runs the real packer.
 const mocks = vi.hoisted(() => ({ outcomes: [] as unknown[], calls: 0, inFlight: 0, maxInFlight: 0, packMs: [] as unknown[], verifyMs: [] as unknown[], delay: 0, gate: null as Promise<void> | null }));
@@ -63,7 +62,7 @@ describe("periodic save retry", () => {
     mocks.verifyMs = [];
     mocks.delay = 0;
     mocks.maxInFlight = 0;
-    dir = mkdtempSync(join(tmpdir(), "evolve-retry-"));
+    dir = scratchDir("evolve-retry-");
     const live = new LiveWorld(smallConfig(), null);
     for (let i = 0; i < 5; i++) live.eco.step();
     saves = new Saves(live, new StateStore(dir));

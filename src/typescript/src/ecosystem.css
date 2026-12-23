@@ -1,13 +1,9 @@
 /* Ecosystem page, on top of style.css */
-.ov-graph { background: color-mix(in srgb, var(--card) 95%, transparent); }
-.ov-graph .ov-body { padding: 0 0.4rem 0.4rem; }
-#graphView { display: block; width: min(375px, calc(100cqw - 2.5rem)); aspect-ratio: 375 / 150; }
-.key.pop { color: #fbbf24; }
-.key.food { color: #4ade80; }
+#graphView { display: block; width: 100%; aspect-ratio: 328 / 150; }
+.key.pop { color: var(--c-gold); }
+.key.food { color: var(--c-food); }
 
 /* lineages */
-.ov-lineage { background: color-mix(in srgb, var(--card) 95%, transparent); width: min(calc(375px + 0.8rem + 2px), calc(100cqw - 20px)); }
-.ov-lineage .ov-body { padding: 0 0.8rem 0.5rem; }
 .lin-bar { display: flex; height: 14px; gap: 1px; border-radius: 4px; overflow: hidden; background: var(--border-hi); }
 .lin-bar[hidden] { display: none; }
 .lin-bar span { min-width: 1px; cursor: pointer; }
@@ -32,74 +28,39 @@ button.lin-row:hover { background: var(--card-hi); }
 .ov-selected:not(.has-sel) .sel-founder { display: none; }
 
 /* selected creature */
-.ov-selected { background: color-mix(in srgb, var(--card) 95%, transparent); width: min(calc(375px + 0.8rem + 2px), calc(100cqw - 20px)); }
-.sel-body { display: flex; flex-direction: column; gap: 0.6rem; padding: 0.15rem 0.8rem 0.7rem; }
+.sel-body { display: flex; flex-direction: column; gap: 0.8rem; }
 .sel-hint { margin: 0; color: var(--muted); font-size: 0.8rem; }
 .ov-selected:not(.has-sel) .sel-only, .ov-selected.has-sel .sel-hint { display: none; }
-.sel-pick { display: flex; gap: 0.4rem; }
-.sel-pick button { flex: 1 1 0; min-width: 0; padding: 0.3rem 0.4rem; font-size: 0.8rem; white-space: nowrap; }
+.sel-pick { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.sel-pick:has(> button:nth-child(4)) button { flex-basis: calc(50% - 0.2rem); } /* four picks go two by two */
+.sel-pick button { flex: 1 1 0; min-width: max-content; padding: 0.3rem 0.4rem; font-size: 0.8rem; white-space: nowrap; }
 .sel-energy { display: flex; align-items: center; gap: 0.6rem; }
-.meter { flex: 1; height: 8px; border-radius: 4px; background: var(--border-hi); overflow: hidden; }
+.meter { flex: 1; height: 6px; border-radius: 4px; background: var(--border-hi); overflow: hidden; }
 .meter span { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--accent); transition: width 0.15s; }
-.sel-energy-val { min-width: 4.8rem; text-align: right; color: var(--text); font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sel-facts { margin: 0; display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0.4rem 0.5rem; }
+.sel-energy-val { text-align: right; color: var(--text); font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sel-facts { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem 0.8rem; }
 .sel-facts div { display: flex; flex-direction: column-reverse; min-width: 0; }
-.sel-facts dt { color: var(--muted); font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
+.sel-facts dt { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
 .sel-facts dd { margin: 0; font-size: 1rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sel-plan { margin: 0; color: var(--muted); font-size: 0.75rem; }
 .sel-actions { display: flex; gap: 0.5rem; }
-.sel-actions button { flex: 1; padding: 0.3rem 0.6rem; font-size: 0.85rem; }
+.sel-actions button { flex: 1; padding: 0.4rem 0.6rem; font-size: 0.85rem; }
 .sel-actions button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 
-/* timer pill, level with the zoom cluster's first button */
-.timer { position: absolute; z-index: 1; top: 10px; right: calc(10px + 2.2rem + 2px + 8px); height: calc(2.2rem + 2px); padding: 0 0.8rem; display: flex; align-items: center; background: color-mix(in srgb, var(--card) 82%, transparent); border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); border-radius: 12px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: var(--text); font-size: 0.85rem; font-weight: 500; font-variant-numeric: tabular-nums; pointer-events: none; }
-.timer[hidden] { display: none; }
-
-/* zoom cluster */
-.zoom { position: absolute; z-index: 1; top: 10px; right: 10px; display: flex; flex-direction: column; background: color-mix(in srgb, var(--card) 82%, transparent); border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); border-radius: 12px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); overflow: hidden; }
-.zoom button { width: 2.2rem; height: 2.2rem; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-radius: 0; color: var(--text); font-size: 1.2rem; line-height: 1; }
-.zoom button + button { border-top: 1px solid color-mix(in srgb, var(--muted) 25%, transparent); }
-.zoom button:hover { background: var(--card-hi); color: var(--accent); }
-.zoom button:focus-visible { outline-offset: -2px; }
-.zoom svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-
-.stage > canvas:focus-visible { outline: 1px solid var(--border-hi); outline-offset: -2px; }
-
 /* extinction dialog */
-.scrim { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 16px; background: rgba(5, 15, 10, 0.55); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); border-radius: 12px; }
+.scrim { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 16px; background: var(--scrim); }
 .scrim[hidden] { display: none; }
-.dialog { width: min(24rem, 100%); display: flex; flex-direction: column; gap: 0.7rem; padding: 1.2rem 1.3rem; text-align: center; background: var(--card); border: 1px solid var(--border-hi); border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); }
+.dialog { width: min(24rem, 100%); display: flex; flex-direction: column; gap: 0.7rem; padding: 1.2rem 1.3rem; text-align: center; background: var(--card); border: 1px solid var(--border-hi); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); }
 .dialog h2 { font-size: 1.3rem; font-weight: 700; }
 .dialog p { margin: 0; color: var(--muted); line-height: 1.45; }
 .dialog-actions { display: flex; gap: 0.6rem; margin-top: 0.4rem; }
 .dialog-actions > * { flex: 1; }
 .dialog-actions .primary { grid-column: auto; padding: 0.55rem 1rem; font-size: 1rem; }
-.dialog-actions .btn { display: block; padding: 0.55rem 1rem; border-radius: 999px; text-align: center; text-decoration: none; font-weight: 500; }
-.dialog-actions .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-@media (max-width: 700px) {
-  .ov-stack > .ov, .ov-stack > .ov.min { width: auto; } /* every card in the phone stack spans the full width */
-  .sel-pick:has(> button:nth-child(4)) { flex-wrap: wrap; } /* four picks go two by two at phone width */
-  .sel-pick:has(> button:nth-child(4)) button { flex-basis: calc(50% - 0.2rem); }
-}
 
 .seg-mini label span { padding: 0.1rem 0.55rem; font-size: 0.72rem; }
 .card h3 .sw { display: inline-block; width: 0.6rem; height: 0.6rem; margin-right: 0.45rem; border-radius: 50%; vertical-align: -0.02rem; }
 
-/* folded settings cards and "More settings" */
-details.fold > summary, details.more > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 0.4rem; }
-details.fold > summary::-webkit-details-marker, details.more > summary::-webkit-details-marker { display: none; }
-details.fold > summary::after, details.more > summary::after { content: ""; width: 0.4rem; height: 0.4rem; margin-left: auto; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); transition: transform 0.15s; }
-details[open].fold > summary::after, details[open].more > summary::after { transform: rotate(-135deg); }
-details.fold:not([open]) { gap: 0; }
-details.fold > summary:focus-visible, details.more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
-details.more > summary { color: var(--muted); font-size: 0.78rem; }
-details.more > summary:hover { color: var(--text); }
-.more-body { display: flex; flex-direction: column; gap: 0.85rem; padding-top: 0.85rem; }
-
 /* Traits and Records cards */
-.ov-traits, .ov-leaders { background: color-mix(in srgb, var(--card) 95%, transparent); width: min(calc(375px + 0.8rem + 2px), calc(100cqw - 20px)); }
-.ov-traits .ov-body, .ov-leaders .ov-body { padding: 0 0.8rem 0.5rem; }
 .stat-species { width: max-content; margin-bottom: 0.4rem; }
 .stat-note { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.7rem; }
 .sel-burn { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; margin: 0; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
@@ -114,10 +75,11 @@ details.more > summary:hover { color: var(--text); }
 .trait-value b { font-size: 0.85rem; font-weight: 600; }
 .trait-value small { color: var(--muted); font-size: 0.65rem; }
 .lead-list { gap: 0.5rem; }
-.lead-board h3 { margin: 0 0 0.15rem; color: var(--muted); font-size: 0.65rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
+.lead-board h3 { margin: 0 0 0.3rem; color: var(--muted); font-size: 0.75rem; font-weight: 500; }
 .lead-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.3rem; }
-.lead-cell { display: flex; align-items: center; gap: 0.3rem; min-width: 0; padding: 0.15rem; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.lead-cell { display: flex; align-items: center; gap: 0.3rem; min-width: 0; padding: 0.15rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--bg) 60%, transparent); }
 .lead-cell svg { flex: none; }
 .lead-cell > span { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .lead-cell b { font-size: 0.85rem; font-weight: 600; white-space: nowrap; }
 .lead-cell small { color: var(--muted); font-size: 0.62rem; overflow-wrap: anywhere; }
+.sel-id { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }

@@ -14,6 +14,7 @@ const plan = configPlanFields<EcoConfig>(defaultNeurons, ECO_RAY_LENGTH_MIN);
 export const ECO_SECTIONS: readonly Section<EcoConfig>[] = [
   {
     title: "World",
+    folded: true,
     fields: [
       { kind: "seed", id: "seed", label: "Seed", tip: "Number that fixes all randomness. The same seed and settings give the same run." },
       range({ id: "worldWidth", enabledWhen: (c) => !c.world.map, label: "World width", tip: "Size of the box the creatures live in. For scale, the default vision range is 100 units.", min: 500, max: 50000, step: 50, fmt: "size", get: (c) => c.world.width, set: (c, v) => { c.world.width = v; } }),
@@ -29,6 +30,7 @@ export const ECO_SECTIONS: readonly Section<EcoConfig>[] = [
   },
   {
     title: "Regrowth",
+    folded: true,
     fields: [
       range({ id: "foodRegrow", label: "Food regrowth", tip: "How fast new food appears, in the same density units as the start food, per second. Together with the energy per food this sets how many creatures the world can feed.", min: 0, max: 0.3, step: 0.001, fmt: "dens3", hint: (c) => perSecond(c, c.eco.foodRegrow), get: (c) => c.eco.foodRegrow, set: (c, v) => { c.eco.foodRegrow = v; } }),
       range({ id: "foodMaxDensity", label: "Food limit", tip: "Food stops regrowing when the world holds this much, on the density scale.", min: 0, max: 2, step: 0.005, fmt: "dens3", hint: (c) => items(c, c.eco.foodMaxDensity), get: (c) => c.eco.foodMaxDensity, set: (c, v) => { c.eco.foodMaxDensity = v; } }),
@@ -41,6 +43,7 @@ export const ECO_SECTIONS: readonly Section<EcoConfig>[] = [
   },
   {
     title: "Life cycle",
+    folded: true,
     fields: [
       range({ id: "initialPopulation", label: "Start creatures", tip: "How many creatures the run starts with, each with a random colour.", min: 10, max: 10000, step: 1, get: (c) => c.eco.initialPopulation, set: (c, v) => { c.eco.initialPopulation = v; } }),
       range({ id: "poolFraction", label: "Trained founders", tip: "Share of the start creatures copied, with small mutations, from a pool of creatures trained in Trials with many different eyes and brains. They keep their own rays and brain shape. The rest start with random brains.", min: 0, max: 1, step: 0.01, fmt: "pct", get: (c) => c.eco.poolFraction, set: (c, v) => { c.eco.poolFraction = v; } }),
@@ -62,6 +65,7 @@ export const ECO_SECTIONS: readonly Section<EcoConfig>[] = [
   },
   {
     title: "Variation",
+    folded: true,
     fields: [
       { kind: "toggle", id: "foundersVary", label: "Varied founders", tip: "When on, every starting creature gets its own number of rays, vision angle and range, hidden neurons and memory. When off, all use the Creature and Brain settings below.", get: (c) => c.eco.foundersVary, set: (c, v) => { c.eco.foundersVary = v; } },
       range({ id: "planDrift", label: "Plan drift", tip: "How much a child's vision angle and range may differ from its parent's, as a fraction of the parent's value. 0 copies them exactly.", min: 0, max: 0.1, step: 0.001, fmt: "dens3", get: (c) => c.eco.planDrift, set: (c, v) => { c.eco.planDrift = v; } }),
@@ -74,10 +78,12 @@ export const ECO_SECTIONS: readonly Section<EcoConfig>[] = [
   },
   {
     title: "Brain",
+    folded: true,
     fields: plan.brain,
   },
   {
     title: "Mutation",
+    folded: true,
     fields: [
       range({ id: "mutationRate", label: "Mutation rate", tip: "Chance that each number in a child's brain is randomly nudged.", min: 0, max: 0.5, step: 0.005, fmt: "pct1", get: (c) => c.mutation.rate, set: (c, v) => { c.mutation.rate = v; } }),
       range({ id: "mutationStd", label: "Mutation size", tip: "Typical size of a nudge. Larger values change a child's behaviour more.", min: 0, max: 1, step: 0.01, fmt: "dens", get: (c) => c.mutation.std, set: (c, v) => { c.mutation.std = v; } }),

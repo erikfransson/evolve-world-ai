@@ -13,28 +13,19 @@ describe("camera maths", () => {
     expect(w.y).toBeCloseTo(987);
   });
 
-  it("reaches every world edge by dragging with a focus offset (the Live page shifts the view centre past its side cards)", () => {
-    for (const [focus, dpr] of [[0, 1], [250, 1], [-250, 1], [400, 2]] as const) {
+  it("reaches every world edge by dragging", () => {
+    for (const dpr of [1, 2]) {
       for (const times of [1.3, 2, 8]) {
         const c = new Camera(30000, 18750, 1000 * dpr, 800 * dpr, 5);
         c.zoomAt(500 * dpr, 400 * dpr, times);
-        c.setFocusOffset(focus * dpr, 0, true);
         c.panBy(-1e7, -1e7); // drag far left and up: the right and bottom edges come into view
-        expect(c.screenToWorld(1000 * dpr, 800 * dpr).x, `right, focus ${focus} x${times}`).toBeGreaterThanOrEqual(30000);
-        expect(c.screenToWorld(1000 * dpr, 800 * dpr).y, `bottom, focus ${focus} x${times}`).toBeGreaterThanOrEqual(18750);
+        expect(c.screenToWorld(1000 * dpr, 800 * dpr).x, `right, x${times}`).toBeGreaterThanOrEqual(30000);
+        expect(c.screenToWorld(1000 * dpr, 800 * dpr).y, `bottom, x${times}`).toBeGreaterThanOrEqual(18750);
         c.panBy(1e7, 1e7);
-        expect(c.screenToWorld(0, 0).x, `left, focus ${focus} x${times}`).toBeLessThanOrEqual(0);
-        expect(c.screenToWorld(0, 0).y, `top, focus ${focus} x${times}`).toBeLessThanOrEqual(0);
+        expect(c.screenToWorld(0, 0).x, `left, x${times}`).toBeLessThanOrEqual(0);
+        expect(c.screenToWorld(0, 0).y, `top, x${times}`).toBeLessThanOrEqual(0);
       }
     }
-  });
-
-  it("keeps the near world edge clear of the cards the focus offset makes room for", () => {
-    const c = new Camera(30000, 18750, 1000, 800, 5);
-    c.zoomAt(500, 400, 2);
-    c.setFocusOffset(250, 0, true); // cards over the left of the view
-    c.panBy(1e7, 0); // drag right as far as it goes: the left world edge comes into view
-    expect(c.worldToScreen(0, 0).x).toBeGreaterThanOrEqual(250); // not under the cards
   });
 
   it("maps the centre to the middle of the canvas", () => {
@@ -143,20 +134,6 @@ describe("camera motion", () => {
     c.update(500);
     c.update(1000);
     expect(c.animationsCompleted).toBe(1);
-  });
-});
-
-describe("camera focus offset", () => {
-  it("drops the overlay offset once zoomed out to the whole world", () => {
-    const cam = new Camera(8000, 5000, 1600, 1000);
-    cam.zoomAt(800, 500, 4);
-    cam.setFocusOffset(200, 0, true);
-    cam.zoomAt(800, 500, 1e-3); // wheel all the way out
-    for (let t = 0; t <= 2000; t += 16) cam.update(t);
-    expect(cam.focusX).toBeCloseTo(0, 3);
-    const left = cam.worldToScreen(0, 0);
-    const right = cam.worldToScreen(8000, 0);
-    expect((left.x + right.x) / 2).toBeCloseTo(800, 3);
   });
 });
 

@@ -4,6 +4,7 @@ import type { PresetInfo } from "../sim/presets.ts";
 import { describeSettings, withSettings } from "./scoreboard.ts";
 import type { Entry, Scoreboard } from "./scoreboard.ts";
 import { escapeAttr } from "./page.ts";
+import { tip } from "./pageParts.ts";
 
 type Creature = Pick<EngineConfig, "seed" | "creature" | "brain">;
 
@@ -43,7 +44,7 @@ export function initPresetPanel<C extends Creature>(o: PresetPanelOptions<C>): P
   card.className = "card presets";
   card.innerHTML =
     "<h3>Preset</h3>" +
-    `<div class="field"><div class="row"><span class="lbl"><label class="name" for="preset">World</label><span class="tip" tabindex="0" role="img" aria-label="${escapeAttr(TIP)}" data-tip="${escapeAttr(TIP)}">ⓘ</span></span></div>` +
+    `<div class="field"><div class="row"><span class="lbl"><label class="name" for="preset">World</label>${tip(escapeAttr(TIP))}</span></div>` +
     `<select id="preset">${all.map((p) => `<option value="${p.id}">${p.name}</option>`).join("")}</select></div>` +
     '<p id="presetDesc" class="preset-desc"></p>' +
     '<div id="presetBoard" class="board"><h4>Top 3</h4><ol class="top3"></ol></div>';

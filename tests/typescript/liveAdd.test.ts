@@ -8,9 +8,7 @@ import { LiveWorld, groundShares } from "../../server/src/liveWorld.ts";
 import { Saves } from "../../server/src/saves.ts";
 import { StateStore } from "../../server/src/state.ts";
 import { cleanHello } from "../../src/typescript/src/live/connection.ts";
-import { mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readdirSync } from "node:fs";
 import { cleanMap, worldFacts } from "../../src/typescript/src/live/mapInfo.ts";
 import { startPublic } from "../../server/src/public.ts";
 import type { PublicServer } from "../../server/src/public.ts";
@@ -19,7 +17,7 @@ import { MAX_ADD_BYTES, MAX_ADD_GENOME, cleanAddReply, cleanAddRules, encodeAdd,
 import type { AddRequest, AddRules } from "../../src/typescript/src/live/add.ts";
 import { genomeLengthFor } from "../../src/typescript/src/sim/rl/creatureFile.ts";
 import { planUpkeep } from "../../src/typescript/src/sim/sensors.ts";
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 const ADD_DEFAULTS = structuredClone(LIVE.add);
 // The server's spot draws, made repeatable.
@@ -453,7 +451,7 @@ describe("adding to the world (LiveWorld)", () => {
       if (!("ids" in r)) throw new Error(r.reason);
       const table = w.eco.lineageTable;
       const good = table.toState();
-      const dir = mkdtempSync(join(tmpdir(), "evolve-add-saves-"));
+      const dir = scratchDir("evolve-add-saves-");
       const saves = new Saves(w, new StateStore(dir));
       // As if the rows had piled up: distinct founders, each with a living member, so the table keeps them.
       table.load({ ...good, late: Array.from({ length: MAX_LATE_ROWS + 1 }, (_, k) => [good.founders + k, 1, 0, 0, 0, "Pile"] as (typeof good.late)[0]) });

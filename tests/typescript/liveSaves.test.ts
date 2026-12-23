@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -12,12 +11,12 @@ import { TooBig, packSave } from "../../server/src/saveParse.ts";
 import { loadFounders } from "../../server/src/founders.ts";
 import { loadOverrides } from "../../server/src/admin.ts";
 import { StateStore, readRegularFile, saveName } from "../../server/src/state.ts";
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 import { packState, snapshotColumns, snapshotState } from "../../src/typescript/src/sim/ecoState.ts";
 
 const FOUNDERS = new URL("../../src/typescript/public/live-founders.json", import.meta.url);
 
-const tmp = (): string => mkdtempSync(join(tmpdir(), "evolve-saves-"));
+const tmp = (): string => scratchDir("evolve-saves-");
 const DAY = 24 * 3600 * 1000;
 const NOW = Date.parse("2026-10-11T12:00:00.000Z");
 const at = (daysAgo: number): Date => new Date(NOW - daysAgo * DAY);

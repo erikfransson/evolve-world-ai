@@ -2,7 +2,7 @@
 // Prints CPU ms per steady tick, the phase profile, peak RSS and a fingerprint (equal runs give equal fingerprints).
 // Usage (in server/): node src/liveBench.ts [--seconds 60] [--copies 800] [--seed 1] [--founders ../src/typescript/public/live-founders.json]
 //   [--dt 0.0333] [--memcomp] [--only juggernaut,grazer] [--frames [--idle]] [--profile] [--profileEvery 300] [--every 10] [--threads 0] [--think 1] [--save 15]
-//   [--keep dir] [--load dir [--scatter]] [--reach]
+//   [--keep dir] [--load dir [--scatter]] [--reach] [--buildmap]
 // --copies: copies of each founder seeded (3 founders x 800 = 2400 creatures, about 5.3 M brain weights; the campaign numbers were measured with 4 founders, 3200 creatures).
 // --only: seed these founder ids only (so --only juggernaut --copies 4900 fills the 5000 cap with small brains).
 // --frames: also encode the creature frame and item delta at the server's 5 Hz (FRAME_MS), as the public loop does for viewers.
@@ -15,6 +15,7 @@
 //   main-thread time it took between ticks (blockMs wall, cpuMs this thread's CPU, longest single block maxBlockMs) and its log line.
 // --fixed: births stop at the seeded count (maxPopulation = seeded, no reserve), so the population cannot grow; with --profile the phases then give the cost per tick against the population (docs/perf-explore/intercept.md).
 // --food: world.foodDensity instead of liveConfig's (0.1 gives the 20-25k items of an aged world, the default about 85k).
+// --buildmap: build the map instead of reading the shipped file as a server start does (buildMs then holds the map build).
 // --profile: CPU ms per engine phase per steady tick (the first quarter of the ticks is warm-up and left out of every steady number).
 // --profileEvery: with --profile, also print the phases per window of this many simulated seconds, ms per tick per 1000 creatures (the warm-up is then not left out of the phase totals).
 
@@ -28,6 +29,7 @@ import { LIVE, liveConfig } from "./config.ts";
 import { loadFounders } from "./founders.ts";
 import { LiveWorld } from "./liveWorld.ts";
 import { Saves } from "./saves.ts";
+import { seedShippedMap } from "./shippedMap.ts";
 import { StateStore } from "./state.ts";
 import { SCALARS, type EcoState } from "../../src/typescript/src/sim/ecoState.ts";
 import type { World } from "../../src/typescript/src/sim/world.ts";
@@ -57,6 +59,7 @@ const { values } = parseArgs({
     load: { type: "string" }, // restore the newest save of this directory instead of seeding
     scatter: { type: "boolean" }, // with --load: scratch, scatter the creatures uniformly (study only)
     reach: { type: "boolean" }, // scratch: print the creatures and items within each creature's ray length, at the start and end
+    buildmap: { type: "boolean" },
     profileEvery: { type: "string" }, // with --profile: print the phase profile per this many simulated seconds
   },
 });
@@ -149,6 +152,10 @@ function reach(label: string): void {
 
 const tBuild = performance.now();
 const threads = Number(values.threads);
+if (config.world.map && !values.buildmap) {
+  const why = seedShippedMap(config.world.map);
+  if (why !== null) console.error(`map built here: ${why}`);
+}
 const live = new LiveWorld(config, null, threads > 0 ? createNodeThinkPool(threads) : null);
 let seeded = 0;
 if (values.load) {

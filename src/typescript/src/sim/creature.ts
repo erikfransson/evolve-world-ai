@@ -68,7 +68,6 @@ export class Creature {
     const sizes = layerSizes(config, this.ownPlan);
     this.brain = new Brain(sizes, genome);
     this.decays = decaysFor(config);
-    this.fitPlan(sizes);
     this.state = res ?? { x, y, heading, vx: 0, vy: 0, turnRate: 0, energy: config.creature.startEnergy, alive: true, ticksAlive: 0 };
     if (res) {
       res.x = x;
@@ -78,9 +77,15 @@ export class Creature {
     }
     this.heading.cos = Math.cos(heading);
     this.heading.sin = Math.sin(heading);
-    if (kernels) {
-      res!.species = species;
-      kernels.attach(this);
+    try {
+      this.fitPlan(sizes);
+      if (kernels) {
+        res!.species = species;
+        kernels.attach(this);
+      }
+    } catch (e) {
+      if (res) kernels!.store.release(res); // a refused memory growth: no creature, so its row goes back
+      throw e;
     }
   }
 

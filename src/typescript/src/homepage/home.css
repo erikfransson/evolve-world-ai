@@ -1,0 +1,28 @@
+/* The homepage around the design: the site's header stays at the top while the page scrolls under it. */
+:root { --home-bar: 4.25rem; } /* the header's height: a design keeps its own content below it */
+html { scroll-padding-top: var(--home-bar); }
+/* larger and brighter than on the world pages, and never see-through: it is the page's menu */
+.home-top { position: fixed; z-index: 10; inset: 0 0 auto; min-height: var(--home-bar); padding: 0 1.5rem; border-bottom-color: color-mix(in srgb, var(--accent) 38%, var(--border)); background: var(--bg); box-shadow: 0 6px 24px rgb(0 0 0 / 0.45); }
+.home-top .brand { font-size: 1.25rem; }
+.home-top .brand .logo { width: 2.1rem; height: 2.1rem; }
+.home-top .worlds a { padding: 0 1.05rem; gap: 0.55rem; color: color-mix(in srgb, var(--text) 84%, transparent); font-size: 1.0625rem; font-weight: 600; }
+.home-top .worlds svg { width: 1.45rem; height: 1.45rem; }
+.home-top .worlds a:is(:hover, .here) { color: var(--text); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.home-top .worlds a.here::after { left: 0; right: 0; height: 3px; }
+@media (max-width: 700px) { /* the links on a row of their own */
+  :root { --home-bar: 6.25rem; }
+  .home-top { padding: 0 0.5rem; }
+  .home-top .brand { height: 3.1rem; padding-left: 0.4rem; font-size: 1.15rem; }
+  .home-top .brand .logo { width: 1.8rem; height: 1.8rem; }
+  .home-top .worlds { margin: 0; }
+  .home-top .worlds a { min-height: 3.1rem; padding: 0 0.5rem; gap: 0.35rem; font-size: 0.9375rem; }
+  .home-top .worlds svg { width: 1.15rem; height: 1.15rem; }
+}
+@media (max-width: 350px) { .home-top .worlds a { padding: 0 0.2rem; } }
+
+/* index.html's plain page: for visitors without scripts and when no design could be loaded */
+@media (scripting: enabled) { .home-plain:not(.show) { display: none; } }
+#home:not(:empty) + .home-plain:not(.show) { display: none; } /* browsers that do not know the line above */
+.home-plain { max-width: 40rem; margin: 0 auto; padding: calc(var(--home-bar) + 1rem) 16px 3rem; font-size: 1rem; line-height: 1.5; }
+.home-plain a { color: var(--accent); }
+.home-plain p, .home-plain li { color: var(--muted); }

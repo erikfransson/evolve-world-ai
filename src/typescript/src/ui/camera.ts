@@ -15,7 +15,6 @@ const FIT_MARGIN = 0.96; // fit-world fills this fraction of the tighter canvas 
 const SLACK = 0.1; // fraction of the view the world edge may be dragged inside
 const ANIMATE_MS = 400;
 const FOLLOW_TAU_MS = 150; // follow smoothing time constant
-const FOCUS_TAU_MS = 150; // focus offset smoothing time constant
 const MAX_DT_MS = 100; // longest frame step used for smoothing (tab was hidden)
 
 // Zoom (canvas pixels per world unit) at which the whole world fits the canvas with a margin.
@@ -24,14 +23,10 @@ export function fitWorld(worldW: number, worldH: number, canvasW: number, canvas
 }
 
 // Zoomed out the world stays centred, zoomed in its edge may sit at most SLACK of the view inside the screen.
-// off: how far the view centre sits from the screen centre, in world units (the focus offset over the zoom). The visible span is
-// c - view/2 - off .. c + view/2 - off, so the clamp moves with it and both world edges stay reachable with a focus offset.
-function clampAxis(c: number, world: number, view: number, off = 0): number {
-  if (view >= world) return world / 2 + off;
+function clampAxis(c: number, world: number, view: number): number {
+  if (view >= world) return world / 2;
   const h = (world - view) / 2 + SLACK * view;
-  // The union of the centred range and the shifted one: the far edge becomes reachable, the near one is held as before (so a creature by
-  // the world edge is not pushed under the cards).
-  return Math.min(world / 2 + h + Math.max(0, off), Math.max(world / 2 - h + Math.min(0, off), c));
+  return Math.min(world / 2 + h, Math.max(world / 2 - h, c));
 }
 
 // Latches "dragging" once the pointer has moved more than threshold from where it went down.
@@ -67,13 +62,9 @@ export class Camera {
   zoom: number;
   minZoom: number;
   animationsCompleted = 0; // animations that ran to their end, as opposed to being cancelled
-  focusX = 0; // where the view centre sits on screen, as a canvas-pixel offset from the canvas centre (eased towards the goal)
-  focusY = 0;
   onClick: ((worldX: number, worldY: number) => void) | null = null;
   private target: (() => Point | null) | null = null;
   private anim: { t0: number | null; from: View; to: View } | null = null;
-  private focusGoalX = 0;
-  private focusGoalY = 0;
   private lastMs: number | null = null;
   private detachInput: (() => void) | null = null;
 
@@ -104,12 +95,10 @@ export class Camera {
   }
 
   // Copies a view made by another camera, e.g. in a render worker.
-  setState(v: { cx: number; cy: number; zoom: number; focusX: number; focusY: number }): void {
+  setState(v: View): void {
     this.cx = v.cx;
     this.cy = v.cy;
     this.zoom = v.zoom;
-    this.focusX = v.focusX;
-    this.focusY = v.focusY;
   }
 
   get following(): boolean {
@@ -143,16 +132,6 @@ export class Camera {
     return this.canvasH / this.zoom;
   }
 
-  // Moves the on-screen position of the view centre, e.g. to the middle of the area not covered by overlays. Eased in update().
-  setFocusOffset(x: number, y: number, immediate = false): void {
-    this.focusGoalX = x;
-    this.focusGoalY = y;
-    if (immediate) {
-      this.focusX = x;
-      this.focusY = y;
-    }
-  }
-
   // Keeps a fitted view fitted, otherwise keeps the zoom.
   resize(canvasW: number, canvasH: number): void {
     const fitted = this.zoom <= this.minZoom * 1.0001;
@@ -176,23 +155,22 @@ export class Camera {
     this.zoom = this.minZoom;
     this.cx = this.worldW / 2;
     this.cy = this.worldH / 2;
-    this.setFocusOffset(0, 0, true);
   }
 
   worldToScreen(wx: number, wy: number, out: Point = { x: 0, y: 0 }): Point {
-    out.x = (wx - this.cx) * this.zoom + this.canvasW / 2 + this.focusX;
-    out.y = (wy - this.cy) * this.zoom + this.canvasH / 2 + this.focusY;
+    out.x = (wx - this.cx) * this.zoom + this.canvasW / 2;
+    out.y = (wy - this.cy) * this.zoom + this.canvasH / 2;
     return out;
   }
 
   screenToWorld(sx: number, sy: number, out: Point = { x: 0, y: 0 }): Point {
-    out.x = (sx - this.canvasW / 2 - this.focusX) / this.zoom + this.cx;
-    out.y = (sy - this.canvasH / 2 - this.focusY) / this.zoom + this.cy;
+    out.x = (sx - this.canvasW / 2) / this.zoom + this.cx;
+    out.y = (sy - this.canvasH / 2) / this.zoom + this.cy;
     return out;
   }
 
   apply(ctx: CanvasRenderingContext2D): void {
-    ctx.setTransform(this.zoom, 0, 0, this.zoom, this.canvasW / 2 + this.focusX - this.cx * this.zoom, this.canvasH / 2 + this.focusY - this.cy * this.zoom);
+    ctx.setTransform(this.zoom, 0, 0, this.zoom, this.canvasW / 2 - this.cx * this.zoom, this.canvasH / 2 - this.cy * this.zoom);
   }
 
   clampZoom(z: number): number {
@@ -200,10 +178,8 @@ export class Camera {
   }
 
   clampCentre(): void {
-    if (this.zoom <= this.minZoom * 1.0001) this.focusGoalX = this.focusGoalY = 0; // a fitted world sits centred
-    // The offset the focus eases to, so the clamp holds where the view settles (a fitted world drops its offset, and is centred then).
-    this.cx = clampAxis(this.cx, this.worldW, this.viewW, this.focusGoalX / this.zoom);
-    this.cy = clampAxis(this.cy, this.worldH, this.viewH, this.focusGoalY / this.zoom);
+    this.cx = clampAxis(this.cx, this.worldW, this.viewW);
+    this.cy = clampAxis(this.cy, this.worldH, this.viewH);
   }
 
   // Multiplies zoom by factor keeping the world point under screen (sx, sy) fixed.
@@ -225,8 +201,8 @@ export class Camera {
   // View that zooms to newZoom keeping screen (sx, sy) fixed.
   viewZoomingAt(sx: number, sy: number, newZoom: number): View {
     const zoom = this.clampZoom(newZoom);
-    const dx = sx - this.canvasW / 2 - this.focusX;
-    const dy = sy - this.canvasH / 2 - this.focusY;
+    const dx = sx - this.canvasW / 2;
+    const dy = sy - this.canvasH / 2;
     return { cx: dx / this.zoom + this.cx - dx / zoom, cy: dy / this.zoom + this.cy - dy / zoom, zoom };
   }
 
@@ -236,12 +212,11 @@ export class Camera {
     this.anim = {
       t0: null,
       from: { cx: this.cx, cy: this.cy, zoom: this.zoom },
-      to: { cx: clampAxis(cx, this.worldW, this.canvasW / z, this.focusGoalX / z), cy: clampAxis(cy, this.worldH, this.canvasH / z, this.focusGoalY / z), zoom: z },
+      to: { cx: clampAxis(cx, this.worldW, this.canvasW / z), cy: clampAxis(cy, this.worldH, this.canvasH / z), zoom: z },
     };
   }
 
   animateToFit(): void {
-    this.setFocusOffset(0, 0);
     this.animateTo(this.worldW / 2, this.worldH / 2, this.minZoom);
   }
 
@@ -261,9 +236,6 @@ export class Camera {
   update(nowMs: number): boolean {
     const dt = this.lastMs === null ? 0 : Math.min(MAX_DT_MS, nowMs - this.lastMs);
     this.lastMs = nowMs;
-    const kf = 1 - Math.exp(-dt / FOCUS_TAU_MS);
-    this.focusX += (this.focusGoalX - this.focusX) * kf;
-    this.focusY += (this.focusGoalY - this.focusY) * kf;
     const a = this.anim;
     if (a) {
       a.t0 ??= nowMs;

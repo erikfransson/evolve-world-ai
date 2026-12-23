@@ -382,7 +382,7 @@ export class Ecosystem {
 
   // Helper threads with resident bodies: the whole sense batch, as row addresses and member indices (n entries each), valid until the next spawn or removal.
   senseBatchRows(): { rows: Int32Array; selves: Int32Array; n: number } {
-    return { rows: this.table.slotRows, selves: this.table.slotSelves, n: this.table.bySlot.length };
+    return { rows: this.table.visitRows, selves: this.table.visitSelves, n: this.members.length };
   }
 
   // Phase 1a for the resident bodies at selves, after prepareTick: those of them that think this tick (eco.thinkEvery) sense and think.
@@ -432,12 +432,12 @@ export class Ecosystem {
     if (this.kernels) {
       // Resident bodies: the batch is the maintained row list, nothing to gather per creature.
       this.profile?.lap("batch build");
-      this.senseRows(this.table.slotRows, this.table.slotSelves, this.members.length);
+      this.senseRows(this.table.visitRows, this.table.visitSelves, this.members.length);
       return;
     }
     const batch = this.batch;
     batch.clear();
-    for (const m of this.table.bySlot) batch.add(m.creature, m.index);
+    for (const m of this.table.visit) batch.add(m.creature, m.index);
     batch.sorted = true;
     this.profile?.lap("batch build");
     this.senseBatch(batch);
@@ -471,7 +471,7 @@ export class Ecosystem {
   // see Creature.touched), so only the shared phase runs.
   finishTick(touched?: Int32Array): void {
     if (!touched) {
-      if (this.kernels) this.kernels.stepper.step(this.table.slotRows, this.members.length, this.aging, this.items.terrain);
+      if (this.kernels) this.kernels.stepper.step(this.table.visitRows, this.members.length, this.aging, this.items.terrain);
       else {
         // The batch holds every member in creature construction order: the objects are read front to back.
         const { creatures, count } = this.batch;

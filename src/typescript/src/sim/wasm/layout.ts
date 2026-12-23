@@ -32,7 +32,7 @@ export const LAYOUT = {
   R_SPECIES: 148,
   R_SHORT: 152, // short-term memory units
   R_UNIT_COUNT: 156,
-  R_UNITS: 160, // byte address of the memory units, f64 each, in a block of their own
+  R_UNITS: 160, // byte address of the memory units, f64 each, in a block of their own (the bank's small pool or an arena block)
   R_RAYS: 164,
   R_OFFSETS: 168, // byte address of the ray offset cos and sin tables
   R_INPUT: 172, // byte address of the brain input vector

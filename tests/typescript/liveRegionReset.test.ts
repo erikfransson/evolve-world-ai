@@ -1,6 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkCarry, carryFounder, oldestInWorld, CARRY_FILE } from "../../server/src/carry.ts";
 import type { CarryOrder } from "../../server/src/carry.ts";
@@ -10,7 +9,7 @@ import { LiveWorld, NoRoom } from "../../server/src/liveWorld.ts";
 import { Saves, copiesProblem, openWorld } from "../../server/src/saves.ts";
 import { StateStore } from "../../server/src/state.ts";
 import { mapSpec } from "../../src/typescript/src/sim/maps/index.ts";
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 const FOUNDERS = loadFounders(new URL("../../src/typescript/public/live-founders.json", import.meta.url).pathname);
 const spec = mapSpec("clock")!;
@@ -31,7 +30,7 @@ const clockWorld = (cap?: number): LiveWorld => {
   if (cap) c.eco.maxPopulation = cap;
   return new LiveWorld(c, null);
 };
-const tmp = (): string => mkdtempSync(join(tmpdir(), "evolve-region-reset-"));
+const tmp = (): string => scratchDir("evolve-region-reset-");
 // A valid carry order: the oldest creature of a small seeded world, as the admin reset takes it.
 const source = ((): unknown => {
   const c = smallConfig();
@@ -150,9 +149,10 @@ describe("a clock seed at a raised cap that does not fit", () => {
   // Red without the check in Saves.reset: the count was written, and every next start failed with "no room to seed the founders".
   it("is refused cleanly by the seed, the fit check and a reset, in bounded time, moving nothing", async () => {
     expect(most).toBe(2983);
-    let t = performance.now();
+    const cpuMs = (u: NodeJS.CpuUsage): number => { const d = process.threadCpuUsage(u); return (d.user + d.system) / 1000; }; // this thread's CPU time, as the clock runs on while a busy machine keeps the test waiting
+    let t = process.threadCpuUsage();
     expect(() => live.seedFounders(FOUNDERS, seq(5), most)).toThrow(NoRoom);
-    expect(performance.now() - t).toBeLessThan(15_000); // about 1 s on a quiet host
+    expect(cpuMs(t)).toBeLessThan(15_000); // about 1 s on a quiet host
     expect(live.eco.population).toBe(0);
     expect(live.seedFits(H, most, 0, seq(5))).toBe(false);
     expect(live.seedFits(H, 800, 0, seq(5))).toBe(true);
@@ -160,9 +160,9 @@ describe("a clock seed at a raised cap that does not fit", () => {
     const store = new StateStore(dir);
     const saves = new Saves(live, store);
     live.founders = FOUNDERS;
-    t = performance.now();
+    t = process.threadCpuUsage();
     await expect(saves.reset(most, H)).rejects.toThrow(`${most} of each founder do not fit in the home regions`);
-    expect(performance.now() - t).toBeLessThan(15_000);
+    expect(cpuMs(t)).toBeLessThan(15_000);
     expect(readdirSync(dir).some((f) => f.startsWith("before-reset-"))).toBe(false);
     expect(store.seedCopies()).toBeNull();
   }, 120_000);

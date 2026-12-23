@@ -1,6 +1,6 @@
 import { MapCache } from "../live/mapTerrain.ts";
 import type { Terrain } from "../sim/terrain.ts";
-import { packMap } from "../sim/maps/mapParts.ts";
+import { packMapForDrawing } from "../sim/maps/mapParts.ts";
 import type { MapParts } from "../sim/maps/mapParts.ts";
 import type { MapReady } from "./mapReady.ts";
 import { rockGeometryOf } from "./rockOutline.ts";
@@ -19,7 +19,7 @@ export class PageMaps {
   // The map once it is built, or null when it cannot be (the next ask tries again).
   async load(name: string, width: number, height: number): Promise<MapReady | null> {
     const t = await this.cache.get(name, width, height);
-    const parts = t && packMap(t);
+    const parts = t && packMapForDrawing(t); // the render side draws it, wash included
     const outlines = t && rockGeometryOf(t);
     if (!parts || !outlines) return null;
     this.terrain = t;

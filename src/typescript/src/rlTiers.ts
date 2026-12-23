@@ -22,7 +22,7 @@ import { loadStarts } from "./rlStarts.ts";
 import type { Learner } from "./sim/rl/env.ts";
 import type { TrainPhase } from "./sim/rl/trainTiers.ts";
 import { ArenaRun } from "./worker/arenaRun.ts";
-import { BackpropTrainer } from "./sim/rl/ppo.ts";
+import { BackpropTrainer } from "./sim/rl/backpropTrainer.ts";
 import { heldSeeds } from "./sim/rl/trainer.ts";
 import type { Start } from "./worker/arenaRun.ts";
 import { RlPool, inlineRlPort } from "./worker/rlPool.ts";

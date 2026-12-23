@@ -13,7 +13,8 @@ import { World } from "../../src/typescript/src/sim/world.ts";
 import { GROUND_PAD as P } from "../../src/typescript/src/sim/groundField.ts";
 import { Ecosystem } from "../../src/typescript/src/sim/ecosystem.ts";
 import { mapRegions } from "../../src/typescript/src/live/mapRegions.ts";
-import { decodeMapAsset, encodeMapAsset, terrainFromAsset } from "../../src/typescript/src/live/mapAsset.ts";
+import { encodeMapAsset, terrainFromAsset } from "../../src/typescript/src/live/mapAsset.ts";
+import { decodeMapAsset } from "../../src/typescript/src/live/mapFormat.ts";
 
 // A small map, its left half (x < 2000) winter ground with nothing left at mid-winter; the control is the same map without winter ground.
 const W = 4000;

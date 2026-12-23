@@ -3,7 +3,7 @@ import type { StatefulRng } from "../rng.ts";
 import type { EnvSpec } from "./env.ts";
 import { Es } from "./es.ts";
 import { assertFinite } from "./resume.ts";
-import type { Rollout, RolloutTask } from "./ppo.ts";
+import type { Rollout, RolloutTask } from "./rollout.ts";
 import type { EsOptions, EsState } from "./es.ts";
 
 // One ES training loop for the rlTrain CLI and the Arena worker: score candidates over the envs on shared seeds, step, check on held-out seeds.
@@ -19,9 +19,9 @@ export interface RlTask {
 
 // Plays episodes and returns their rewards in task order (an RlPool, or anything that runs episodes).
 export interface Scorer {
-  rewards(tasks: readonly RlTask[]): Promise<number[]>;
+  rewards(tasks: readonly RlTask[], background?: boolean): Promise<number[]>; // background: may give way to other calls
   setLeague?(genomes: readonly Float32Array[]): void; // self-play rivals for the episodes that follow
-  rollouts?(tasks: readonly RolloutTask[]): Promise<Rollout[]>; // backprop's stochastic episodes, in task order
+  rollouts?(tasks: readonly RolloutTask[], lateCritic?: Promise<Float32Array>): Promise<Rollout[]>; // backprop's stochastic episodes, in task order; lateCritic replaces the tasks' null critics
 }
 
 const LEAGUE_BESTS = 4; // recent best candidates kept as self-play rivals besides the current weights
@@ -33,9 +33,9 @@ export interface Score {
 
 // Each genome on every env and seed (the same seeds for all, so candidates meet the same layouts). Sums seed by seed in a fixed
 // order, so scores do not depend on how many threads played the episodes.
-export async function scoreGenomes(scorer: Scorer, envs: number, genomes: readonly Float32Array[], seeds: readonly number[], whileRunning?: () => void): Promise<Score[]> {
+export async function scoreGenomes(scorer: Scorer, envs: number, genomes: readonly Float32Array[], seeds: readonly number[], whileRunning?: () => void, background = false): Promise<Score[]> {
   const tasks = genomes.flatMap((genome) => Array.from({ length: envs }, (_, env) => seeds.map((seed) => ({ env, genome, seed }))).flat());
-  const running = scorer.rewards(tasks);
+  const running = scorer.rewards(tasks, background);
   whileRunning?.(); // the helpers are busy now, so the caller's own work overlaps
   const rewards = await running;
   return genomes.map((_, g) => {
@@ -55,12 +55,13 @@ export interface StepResult {
   bestGenome: Float32Array;
 }
 
-// What ArenaRun drives: evolution strategies (Trainer) or backprop RL (BackpropTrainer in ppo.ts).
+// What ArenaRun drives: evolution strategies (Trainer) or backprop RL (BackpropTrainer in backpropTrainer.ts).
 export interface RlTrainer {
   readonly iter: number;
   readonly theta: Float32Array; // the current (mean) genome
   step(): Promise<StepResult>;
-  held(seeds: readonly number[]): Promise<Score>;
+  settle(): Promise<void>; // resolves once the last step's work that runs elsewhere is done too
+  held(seeds: readonly number[]): Promise<Score>; // scores the weights as they are at the call. The next step may run meanwhile, but no second step and no setEnvs
   setEnvs(scorer: Scorer, envs: readonly EnvSpec[]): void;
 }
 
@@ -152,9 +153,11 @@ export class Trainer implements RlTrainer {
     return { iter: this.es.step, train: rewards.reduce((a, b) => a + b, 0) / rewards.length, best: rewards[best]!, bestGenome: candidates[best]! };
   }
 
-  // The current genome on the held-out seeds.
+  async settle(): Promise<void> {} // a step leaves nothing running
+
+  // The current genome on the held-out seeds. The next step sends the same league again.
   async held(seeds: readonly number[]): Promise<Score> {
     this.sendLeague();
-    return (await scoreGenomes(this.scorer, this.envs, [this.es.theta], seeds))[0]!;
+    return (await scoreGenomes(this.scorer, this.envs, [Float32Array.from(this.es.theta)], seeds, undefined, true))[0]!;
   }
 }

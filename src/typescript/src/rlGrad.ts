@@ -1,37 +1,38 @@
-// Trains one creature in an RL environment with backprop RL (PPO on its own brain), on the main thread; a prototype to compare with rlTrain (ES).
-// Usage: node src/rlGrad.ts --env nibble [--from random:1 | pool:0] [--seconds 60] [--iters 1000] [--episodes 16] [--epochs 2] [--lr 0.003]
+// Trains one creature in an RL environment with backprop RL (PPO on its own brain), to compare with rlTrain (ES).
+// Usage: node src/rlGrad.ts --env nibble [--from SPEC (as rlTrain)] [--seconds 60] [--iters 1000] [--episodes 16] [--epochs 2] [--lr 0.003]
 //        [--envs a,b,c|all] [--diag diag.csv] [--logstd=-0.5] [--entropy 0] [--minibatch 256] [--logstd-min=V] [--repeat 3] [--every-tick] [--repeat-then 30:1] [--target-kl 0.02] [--gamma 0.995] [--eval 32] [--every 5] [--seed 1] [--out learner.json]
-//        [--pool public/pool.json] [--library public/rl/library.json] [--founders public/live-founders.json] [--poison W] [--poison-penalty P] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--trace FILE] [--trace-every 250]
-// --envs trains on several envs as the Arena does (episode k plays env k % count); --from founder:ID starts from public/live-founders.json; --diag writes one CSV row per update (see PpoDiag).
+//        [--pool public/pool.json] [--library public/rl/library.json] [--founders public/live-founders.json] [--poison W] [--poison-penalty P] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--trace FILE] [--trace-every 250] [--threads 1]
+// --envs trains on several envs as the Arena does (episode k plays env k % count); --diag writes one CSV row per update (see PpoDiag).
 // --poison W adds a cost per poison bite to the env reward (default 0: PPO has its own training-only --poison-penalty, 1 by default, skipped on envs with their own poison cost).
 // --repeat-then S:N switches to repeat N after S seconds of training; --every-tick holds only the noise while the brain acts every tick.
 // --state FILE resumes from FILE when it exists and saves the whole training state there at the end (genome, critic, log-std, Adam, rng), so --iters is the target total and --seconds the limit of this chunk;
 // --ckpt 2000,6000 --ckpt-dir DIR writes DIR/<iter>.json (a learner file for rlTransfer) when those updates are reached; --trace FILE appends one JSON line of log-std every --trace-every updates.
 // --state is for one run at a time and not with --repeat-then; it refuses to resume when the other settings (envs, --from, --seed, plan, options) differ.
 // A chunk killed before it ends leaves the last state, so the rerun repeats its updates and appends their --trace and logstd.jsonl lines again (dedupe by iter).
+// --threads N plays the episodes and held-out checks on N helper threads and trains the critic on one more; the results do not depend on it.
 // Held-out: the mean action (the brain as it is) on HELD_BASE + k, as rlTrain. Time excludes the held-out checks.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { layerSizes } from "./sim/brain.ts";
-import { DESIGN_PANEL, designLearner } from "./sim/rl/designPanel.ts";
-import { layoutConfig, poolLearner, randomLearner, scoreLearner } from "./sim/rl/env.ts";
-import type { EnvSpec, Learner } from "./sim/rl/env.ts";
+import { layoutConfig } from "./sim/rl/env.ts";
+import type { EnvSpec } from "./sim/rl/env.ts";
 import { ENVS, envById } from "./sim/rl/envs.ts";
 import { serialiseLearner } from "./sim/rl/library.ts";
 import { LOG_STD_RANGE, PPO_DEFAULTS, Ppo } from "./sim/rl/ppo.ts";
 import { assertSameSettings } from "./sim/rl/resume.ts";
-import { heldSeeds } from "./sim/rl/trainer.ts";
+import { heldSeeds, scoreGenomes } from "./sim/rl/trainer.ts";
+import { createNodeCriticRunner, createNodeRlPool } from "./worker/nodePool.ts";
+import { resolveLearner } from "./learnerSpec.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
-import { parseFounders } from "./live/founders.ts";
-import { fail, finiteNumber, libraryHash, libraryResumeWarning, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, randomSeed, strictArgs } from "./cliArgs.ts";
+import { fail, finiteNumber, libraryHash, libraryResumeWarning, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 
 const { values } = strictArgs({
   options: {
     env: { type: "string", default: "nibble" },
     envs: { type: "string" },
     diag: { type: "string" },
-    founders: { type: "string", default: "public/live-founders.json" },
+    founders: { type: "string" },
     from: { type: "string", default: "random:1" },
     seconds: { type: "string", default: "60" },
     iters: { type: "string", default: "100000" },
@@ -60,6 +61,7 @@ const { values } = strictArgs({
     "ckpt-dir": { type: "string" },
     trace: { type: "string" },
     "trace-every": { type: "string", default: "250" },
+    threads: { type: "string", default: "1" },
   },
 });
 
@@ -69,7 +71,7 @@ const envs0 = envList0 as EnvSpec[];
 // [kind, min]: "int" at least min, "real" at least min (finite); a bad value stops the run before any training.
 const NUMERIC = {
   seconds: ["real", 0], iters: ["int", 1], episodes: ["int", 1], epochs: ["int", 1], minibatch: ["int", 1], lr: ["real", 1e-12], logstd: ["real"], entropy: ["real"], "poison-penalty": ["real"], poison: ["real"],
-  repeat: ["int", 1], "target-kl": ["real", 0], gamma: ["real", 0], eval: ["int", 1], every: ["int", 1], seed: ["int", 0], "trace-every": ["int", 1],
+  threads: ["int", 1], repeat: ["int", 1], "target-kl": ["real", 0], gamma: ["real", 0], eval: ["int", 1], every: ["int", 1], seed: ["int", 0], "trace-every": ["int", 1],
 } as const;
 const numbers = Object.fromEntries(Object.entries(NUMERIC).map(([k, [kind, min]]) => [k, kind === "int" ? positiveInt(k, values[k as keyof typeof values] as string, min) : finiteNumber(k, values[k as keyof typeof values] as string, min)]));
 const num = (k: keyof typeof NUMERIC): number => numbers[k]!;
@@ -77,14 +79,7 @@ const envList = num("poison") === 0 ? envs0 : envs0.map((e) => ({ ...e, reward: 
 const env = envList[0]!;
 const pool = loadPoolFile(values.pool);
 const library = loadLibraryFile(values.library);
-const [kind, arg] = values.from!.split(/:(.*)/);
-const founder = kind === "founder" ? parseFounders(JSON.parse(readFileSync(values.founders!, "utf8"))).find((f) => f.id === arg) : undefined;
-const design = kind === "design" ? DESIGN_PANEL.find((d) => d.id.startsWith(arg!)) : undefined;
-const learner = design ? designLearner(design) : founder ? { plan: founder.plan, genome: founder.genome } : kind === "pool" && pool ? poolLearner(env, pool[Number(arg)]!) : kind === "random" ? randomLearner(env, randomSeed(arg)) : null;
-if (!learner) {
-  console.error("error: --from must be pool:N, random:SEED, founder:ID or design:pN (src/sim/rl/designPanel.ts)");
-  process.exit(1);
-}
+const { learner } = resolveLearner(values.from!, { slot: env, pool, founders: values.founders });
 const logStdMin = finiteNumber("logstd-min", values["logstd-min"], LOG_STD_RANGE[0], LOG_STD_RANGE[1]);
 const sizes = layerSizes(layoutConfig(env.world), learner.plan);
 const ppo = new Ppo(envList, learner, sizes, {
@@ -127,11 +122,15 @@ for (const path of [values.out, values.diag, values.trace, values.state]) prepar
 const seeds = heldSeeds(num("eval"));
 // The mean over the envs of each env's mean on the held-out seeds, as the Arena's held-out score.
 let perEnv: number[] = [];
-const held = (): number => {
-  perEnv = envList.map((e) => scoreLearner(e, { plan: learner.plan, genome: ppo.theta }, seeds, pool, library).reward);
-  return perEnv.reduce((a, b) => a + b, 0) / perEnv.length;
+const helpers = createNodeRlPool({ envs: envList, plan: learner.plan, pool, library }, num("threads"));
+const critic = createNodeCriticRunner(num("threads"));
+ppo.critic.setRunner(critic);
+const held = async (): Promise<number> => {
+  const score = (await scoreGenomes(helpers, envList.length, [ppo.theta], seeds))[0]!;
+  perEnv = score.perEnv;
+  return score.mean;
 };
-if (!resumed) start = held();
+if (!resumed) start = await held();
 console.log(`env ${envList.map((e) => e.id).join(",")}, from ${values.from}, sizes ${sizes.join("-")}; held-out ${start.toFixed(3)} on ${seeds.length} seeds`);
 const curve: { iter: number; episodes: number; seconds: number; train: number; held?: number }[] = [{ iter: 0, episodes: 0, seconds: 0, train: NaN, held: start }];
 const [switchAt, switchTo] = values["repeat-then"] ? values["repeat-then"].split(":").map(Number) : [Infinity, 1];
@@ -144,11 +143,12 @@ let busy = 0;
 while (ppo.iter < num("iters") && busy < num("seconds") * 1000) {
   if (busy >= switchAt! * 1000 && ppo.options.repeat !== switchTo) ppo.setRepeat(switchTo!);
   const t = performance.now();
-  const step = ppo.step();
+  const step = await ppo.stepWith(helpers);
+  if (ppo.options.diag) await ppo.critic.settle(); // the CSV row holds the critic's gradient norm
   busy += performance.now() - t;
   const point: (typeof curve)[number] = { iter: step.iter, episodes: ppo.episodesPlayed, seconds: busy / 1000, train: step.train };
   if (step.iter % num("every") === 0) {
-    point.held = held();
+    point.held = await held();
     console.log(`iter ${step.iter}: episodes ${ppo.episodesPlayed}, train ${step.train.toFixed(3)}, held-out ${point.held.toFixed(3)}, std ${step.std.map((s) => s.toFixed(2)).join(" ")} (${point.seconds.toFixed(0)} s)`);
   }
   curve.push(point);
@@ -164,7 +164,10 @@ while (ppo.iter < num("iters") && busy < num("seconds") * 1000) {
     csv.push([step.iter, ppo.episodesPlayed, point.seconds.toFixed(1), d.reward, point.held ?? "", ...d.layerNorm, ...d.layerMax, ...d.saturated, d.gradNorm, d.criticGradNorm, d.clipActive, ...d.logStd, d.kl, d.klMax, d.clipFrac, d.explainedVar, d.advMean, d.advStd, d.samples, d.epochs, ...(point.held === undefined ? envList.map(() => "") : perEnv)].map((v) => (typeof v === "number" ? Number(v.toPrecision(5)) : v)).join(","));
   }
 }
-const end = held();
+const end = await held();
+await ppo.critic.settle();
+helpers.close();
+critic?.close();
 if (values.state) {
   writeFileAtomic(values.state, JSON.stringify({ ...ppo.save(), settings, heldStart: start, libraryHash: libHash }));
 }

@@ -1,9 +1,13 @@
-import { randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
+import { randomLearner, scoreLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import type { EnvSpec } from "../../src/typescript/src/sim/rl/env.ts";
 import { envById } from "../../src/typescript/src/sim/rl/envs.ts";
 import { serialiseLearner } from "../../src/typescript/src/sim/rl/library.ts";
+import { trainCritic } from "../../src/typescript/src/sim/rl/criticTrain.ts";
+import type { CriticRunner } from "../../src/typescript/src/sim/rl/criticTrain.ts";
+import { heldSeeds } from "../../src/typescript/src/sim/rl/trainer.ts";
 import { ArenaRun } from "../../src/typescript/src/worker/arenaRun.ts";
 import type { Start } from "../../src/typescript/src/worker/arenaRun.ts";
+import { Pacer } from "../../src/typescript/src/worker/pacer.ts";
 import { RlPool, inlineRlPort } from "../../src/typescript/src/worker/rlPool.ts";
 import type { RlPort } from "../../src/typescript/src/worker/rlPool.ts";
 import type { RlOutMessage, TrainMethod } from "../../src/typescript/src/worker/rlProtocol.ts";
@@ -36,6 +40,22 @@ describe.each(["es", "backprop"] as const)("ArenaRun with %s", (method) => {
     expect(types(out).slice(0, 2)).toEqual(["ready", "show"]);
     expect(types(out).slice(-3)).toEqual(["show", "learner", "done"]);
     expect(out.filter((m) => m.type === "iteration" && m.it.held !== null)).toHaveLength(1); // every 5th
+  });
+
+  it("checks the weights of its own step while the next one runs, and reports in step order", async () => {
+    const out: RlOutMessage[] = [];
+    await new ArenaRun({ ...start(11), playback: false }, assets, inline, (m) => out.push(m)).run();
+    const its = out.flatMap((m) => (m.type === "iteration" ? [m.it] : []));
+    expect(its.map((it) => it.iter)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    for (const it of its.filter((x) => x.held !== null)) {
+      const at = out.findIndex((m) => m.type === "iteration" && m.it.iter === it.iter);
+      const l = out[at + 1]!;
+      if (l.type !== "learner") throw new Error("the checked learner follows its iteration");
+      expect(l.iter).toBe(it.iter);
+      const again = scoreLearner(short("nibble"), { plan: l.learner.plan, genome: Float32Array.from(l.learner.genome) }, heldSeeds(4), null, {});
+      if (method === "backprop") expect(it.held).toBe(again.reward); // nibble has no poison cost to add on ES runs' envs
+    }
+    expect(its.filter((x) => x.held !== null)).toHaveLength(2);
   });
 
   it("playback off (Max): no shows while stepping, only the final one; same results; on again asks for a show", async () => {
@@ -110,6 +130,16 @@ describe.each(["es", "backprop"] as const)("ArenaRun with %s", (method) => {
     expect(await scores(true)).toEqual(await scores(false));
   });
 
+  it("goes on when Gentle on CPU goes off while a step waits for its held-out check", async () => {
+    const out: RlOutMessage[] = [];
+    const run: ArenaRun = new ArenaRun({ ...start(6), gentle: true }, assets, inline, (m) => {
+      out.push(m);
+      if (m.type === "iteration" && m.it.held !== null) run.setGentle(false);
+    });
+    await run.run();
+    expect(types(out).at(-1)).toBe("done");
+  });
+
   it("rejects when the helpers fail, so the worker can report it", async () => {
     const broken: RlPort = { post: () => {}, onMessage: () => {}, onError: (cb) => queueMicrotask(() => cb(new Error("boom"))), terminate: () => {} };
     const run = new ArenaRun(start(3), assets, (setup) => new RlPool([broken], setup, () => broken), () => {});
@@ -125,6 +155,24 @@ describe.each(["es", "backprop"] as const)("ArenaRun with %s", (method) => {
     if (method === "backprop") show.genome.forEach((w, i) => expect(w).toBeCloseTo(learnt.learner.genome[i]!, 2));
     expect(show.iter).toBe(3);
   });
+});
+
+it("Gentle on CPU idles only once the critic's worker is done with the step", async () => {
+  let training = 0;
+  const critic: CriticRunner = {
+    run: async (job) => {
+      training++;
+      await new Promise((done) => setTimeout(done, 20)); // slower than the policy's half
+      training--;
+      return trainCritic(job);
+    },
+    close: () => {},
+  };
+  const atIdle: number[] = [];
+  const finished = vi.spyOn(Pacer.prototype, "finished").mockImplementation(() => void atIdle.push(training));
+  await new ArenaRun({ ...startOf(4, undefined, "backprop"), gentle: true }, assets, inline, () => {}, critic).run();
+  finished.mockRestore();
+  expect(atIdle).toEqual([0, 0, 0, 0]);
 });
 
 describe("ArenaRun poison cost", () => {

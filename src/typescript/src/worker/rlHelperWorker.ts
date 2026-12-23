@@ -4,6 +4,5 @@ import type { RlJob } from "./rlPool.ts";
 
 const help = rlHelper();
 self.onmessage = (e: MessageEvent<RlJob>) => {
-  const done = help(e.data);
-  if (done) self.postMessage(done, { transfer: rlTransferList(done) });
+  for (const done of help(e.data)) self.postMessage(done, { transfer: rlTransferList(done) });
 };

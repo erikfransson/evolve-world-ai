@@ -3,8 +3,8 @@ import { createRng, deriveSeed } from "./rng.ts";
 import type { StatefulRng } from "./rng.ts";
 import type { Body } from "./physics.ts";
 import { buildGroundField, GroundField } from "./groundField.ts";
-import { packMap, unpackMap } from "./maps/mapParts.ts";
-import type { MapParts } from "./maps/mapParts.ts";
+import { packMap, packMapForDrawing, unpackMap } from "./maps/mapParts.ts";
+import type { DrawableMapParts, MapParts } from "./maps/mapParts.ts";
 import type { MapWeights } from "./maps/weights.ts";
 import type { RockLook } from "./maps/mapBuild.ts";
 import { UNIFORM_FIELD } from "./spawnField.ts";
@@ -458,6 +458,12 @@ export function readyTerrainOf(config: TerrainSettings): Terrain | null {
 export function mapPartsOf(config: TerrainSettings): MapParts | null {
   const { map, width, height } = config.world;
   return map ? packMap(mapTerrain(map, width, height)) : null;
+}
+
+// The same for a thread that sends it on to be drawn: with the colour wash, which this thread builds when it built the map.
+export function drawingPartsOf(config: TerrainSettings): DrawableMapParts | null {
+  const { map, width, height } = config.world;
+  return map ? packMapForDrawing(mapTerrain(map, width, height)) : null;
 }
 
 // Makes terrainOf use these arrays for a named map instead of building it, unless this thread already has the map. Throws when they do not fit the map's raster.
