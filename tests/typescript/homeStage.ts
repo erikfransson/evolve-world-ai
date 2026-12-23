@@ -6,10 +6,10 @@ export const foundersFile: unknown = JSON.parse(readFileSync(resolve(import.meta
 export interface HomeStage {
   play(frames: number): void; // runs what waits for a frame, 50 ms apart
   drawn(canvas?: HTMLCanvasElement): number; // calls to the canvas' context, or to all of them
-  running(): [frames: number, observers: number]; // what a design has left waiting
+  running(): [frames: number, observers: number]; // what the page has left waiting
 }
 
-// What a homepage design meets in a browser, for one test in happy-dom: canvases with a size, all in view at once (or none yet), frames run by hand, and a
+// What the homepage meets in a browser, for one test in happy-dom: canvases with a size, all in view at once (or none yet), frames run by hand, and a
 // site that serves the founders file and nothing else.
 export function homeStage({ inView = true } = {}): HomeStage {
   const observers = new Set<object>();

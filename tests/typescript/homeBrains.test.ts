@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { brainLayers } from "../../src/typescript/src/homepage/a/brains.ts";
-import { runLayers } from "../../src/typescript/src/homepage/a/loop.ts";
+import { brainLayers } from "../../src/typescript/src/homepage/brains.ts";
+import { runLayers } from "../../src/typescript/src/homepage/loop.ts";
 import { parseFounders } from "../../src/typescript/src/live/founders.ts";
 import { foundersFile, homeStage } from "./homeStage.ts";
 

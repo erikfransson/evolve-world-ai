@@ -4,6 +4,10 @@ What changed in each version, newest first, so release notes for any range (say 
 Each release is a pull request from `development` into `main`, tagged `vX.Y.Z` on `main`.
 Add notes under "Unreleased" as work lands on `development`, and turn that heading into the version number at release time.
 
+## Unreleased
+
+- Homepage: Observatory is the only design. The three older ones (Field guide, Playground, Classic) and their `?home=` links are gone, and such a link opens the homepage. The code is still in tag `v0.12.0`.
+
 ## 0.12.0 (2026-12-23)
 
 - World pages: a shared header with links between the worlds, a folding panel with tabs, run controls on the world, a word beside each extra brain input, and a three-step start in the Arena. On Live the timer is at the top left and the cards sit in the panel.

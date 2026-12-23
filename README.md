@@ -48,10 +48,9 @@
   * `src/worker/mapWorker.ts` builds a map (ground, rock) off the main thread for the pages
   * Self-play (T11): `src/sim/rl/selfplayCore.ts` is the round loop (`src/selfPlay.ts` is its command line), `src/worker/selfPlayRun.ts` and `selfPlayWorker.ts` run it for the Arena's Self-play tab (`src/ui/selfplayTab.ts`), with a held-out check against the Live founders (`src/sim/rl/heldScore.ts`)
   * Self-play tools: `src/t11Bench.ts` (fixed benchmark of a learner), `src/t11Panel.ts` (standing overfit panel), `src/aggrBench.ts` (aggression probe), `src/avgLearners.ts` (checkpoint averaging)
-  * `src/homepage/` the homepage. `a/` is the design in use (Observatory), the other folders are designs reachable by link (`variant.ts`). `shared/` holds what they have in common, with the brain drawings in `shared/plate/`
-  * `src/ui/landing/` the live stats of the homepage, and the small moving scenes of its other designs
+  * `src/homepage/` the homepage, one closer view per section (`index.ts`); `plate/` draws a founder with its brain below it
   * `src/base.css` the colours, `src/ui/themeColors.ts` reads them for canvas code, `src/header.css` the header of every page
-  * `scripts/` build and maintenance scripts (WASM assembly, coverage badge, `pickFounders.ts`, the Live map file and ground pictures: `buildMapAsset.ts`, `buildMapImage.ts`); `scripts/landing/` holds the landing image sources (`mapshot` with `buildLandingMap.ts` for the Live card picture, and `og.html` for a manual 1200 x 630 screenshot into `public/og.jpg`)
+  * `scripts/` build and maintenance scripts (WASM assembly, coverage badge, `pickFounders.ts`, the Live map file and ground pictures: `buildMapAsset.ts`, `buildMapImage.ts`); `scripts/landing/` holds the share image (`og.html`, screenshot by hand at 1200 x 630 into `public/og.jpg`) and its map (`buildLandingMap.ts`)
   * `src/trials.ts`, `src/ecosystem.ts`, `src/landing.ts`, `src/arena.ts`, `src/live.ts` one entry script per page; `predators/index.html` only redirects old Great Hunt links to the landing page
   * `src/sim/wasm/` optional WebAssembly SIMD kernels (brain forward, one-call sense); `.wat` sources are assembled into `kernels.generated.ts` with `npm run wasm` (wabt), and a test fails if they drift
   * `public/pool.json` Ecosystem seed pool: 300 Trials-trained founders picked for diversity from two `node src/buildPool.ts` sweeps and the earlier pool; the file's `command` field holds the recipe (each sweep about 3 h on 6 threads)
