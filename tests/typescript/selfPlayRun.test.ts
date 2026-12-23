@@ -3,17 +3,19 @@ import { fileURLToPath } from "node:url";
 import { parseFounders } from "../../src/typescript/src/live/founders.ts";
 import { withFounders } from "../../src/typescript/src/sim/rl/library.ts";
 import { serialiseLearner } from "../../src/typescript/src/sim/rl/library.ts";
+import { TRANSFER_BASE } from "../../src/typescript/src/sim/rl/transfer.ts";
 import { EVAL_SEED_OFFSET, foundersEnvs, foundersScores, heldScore } from "../../src/typescript/src/sim/rl/heldScore.ts";
-import { scoreEnvs } from "../../src/typescript/src/t11Bench.ts";
+import { scoreEnvs } from "../../src/typescript/src/rlScore.ts";
 import { REGIMES } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
-import { createLeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
+import { createLeaguePool } from "../../src/typescript/src/worker/nodePool.ts";
 import { SELFPLAY_PRESETS } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
 import type { SelfPlayOut } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
-import { SelfPlayRun, coreOptions } from "../../src/typescript/src/worker/selfPlayRun.ts";
-import type { Assets, Start } from "../../src/typescript/src/worker/selfPlayRun.ts";
+import { CONFIRM_SEED_OFFSET, SelfPlayRun, coreOptions } from "../../src/typescript/src/worker/selfPlayRun.ts";
+import type { Start } from "../../src/typescript/src/worker/selfPlayRun.ts";
+import type { TrainingAssets } from "../../src/typescript/src/worker/trainingHost.ts";
 
 const founders = parseFounders(JSON.parse(readFileSync(fileURLToPath(new URL("../../src/typescript/public/live-founders.json", import.meta.url)), "utf8")));
-const assets: Assets = { pool: null, library: withFounders({}, founders), founders };
+const assets: TrainingAssets = { pool: null, library: withFounders({}, founders), founders };
 const grazer = founders.find((f) => f.id === "grazer")!;
 
 // Tiny worlds (6 bodies, 6 s, plains) and a one-seed held-out check, so a round takes a moment.
@@ -76,6 +78,12 @@ describe("SelfPlayRun", () => {
     });
     expect(seen).toBe(4);
   }, 300_000);
+
+  it("confirms a new best on seeds the first check does not use", async () => {
+    const seeds = 32; // the most the run takes
+    const block = (from: number): number[] => Array.from({ length: seeds }, (_, k) => from + k);
+    expect(block(CONFIRM_SEED_OFFSET).filter((s) => block(EVAL_SEED_OFFSET).includes(s))).toEqual([]);
+  });
 
   it("stops after the round in progress with the latest learner, also from a pause", async () => {
     const out: SelfPlayOut[] = [];
@@ -158,7 +166,7 @@ describe("heldScore", () => {
   it("is the measure selfPlay --eval-every and t11Bench score, on this thread", async () => {
     const l = { plan: grazer.plan, genome: Float32Array.from(grazer.genome) };
     const envs = foundersEnvs();
-    const [g] = await scoreEnvs([l], envs, 1, 1, null, {}, EVAL_SEED_OFFSET);
+    const [g] = await scoreEnvs([l], envs, 1, 1, null, {}, TRANSFER_BASE + EVAL_SEED_OFFSET);
     expect(heldScore(l, 1, null, {})).toEqual(foundersScores(g!, envs));
   }, 120_000);
 });

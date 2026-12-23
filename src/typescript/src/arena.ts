@@ -1,4 +1,5 @@
 import "./base.css";
+import "./frame.css";
 import "./style.css";
 import "./ecosystem.css";
 import "./arena.css";
@@ -42,6 +43,8 @@ import { RewardGraph } from "./ui/rewardGraph.ts";
 import { downloadJson } from "./ui/download.ts";
 import { bindGentle } from "./ui/gentle.ts";
 import { siteUpdated } from "./ui/staleSite.ts";
+import { initDock, initPopovers } from "./ui/dock.ts";
+import { handFocusOn, initLockedPeek } from "./ui/runSession.ts";
 import { initTooltips } from "./ui/tooltip.ts";
 
 // public/pool.json and rl/library.json sit at the site root, one level above this page.
@@ -188,7 +191,7 @@ function paintPreview(withBrain = true): void {
   paint("previewView", (ctx, w, h) => drawCreaturePreview(ctx, scene, w, h));
   if (!withBrain) return;
   const box = $<HTMLCanvasElement>("previewBrain");
-  previewBrainView.zoom = Math.min(2.2, Math.max(0.6, Math.min(box.clientWidth / 340, box.clientHeight / 220))); // the network follows the size of its box
+  previewBrainView.zoom = Math.min(2.2, Math.max(0.6, Math.min(box.clientWidth / 340, box.clientHeight / 250))); // the network follows the size of its box
   previewBrainView.draw(scene.creature.brain, true, scene.layout);
 }
 
@@ -236,7 +239,7 @@ function drawPreview(): void {
   previewKick();
   const deg = Math.round((plan.raySpread * 180) / Math.PI);
   $("previewStats").textContent = `${plan.rayCount} ray${plan.rayCount === 1 ? "" : "s"} over ${deg}°, ${Math.round(plan.rayLength)} units far (dashed ring). A ray turns green on food, purple on poison, yellow on a wall.`;
-  $("previewBrainText").textContent = `Live: what the rays see (left), ${plan.hiddenLayers.length === 1 ? `${plan.hiddenLayers[0]} neurons` : `${plan.hiddenLayers.length} layers of neurons`} (middle), turn and thrust (right).`;
+  $("previewBrainText").textContent = `Live: what the rays see (left), ${plan.hiddenLayers.length === 1 ? `${plan.hiddenLayers[0]} neurons` : `${plan.hiddenLayers.length} layers of neurons`} (middle), turn and thrust, its push forward (right).`;
 }
 window.addEventListener("resize", drawPreview);
 
@@ -315,6 +318,7 @@ const gallery = new EnvGallery($("gallery"), {
     picked.delete(id);
     showEnvs();
     showStart();
+    showTiles();
   },
 });
 
@@ -362,7 +366,7 @@ const tilesWrap = document.querySelector<HTMLElement>(".tiles-wrap")!;
 // Before a run the tiles play the gallery's clips of the chosen envs, so the grid always shows what will train.
 function previewShow(): Show {
   const envs = selectedEnvs().filter((e) => clips.has(e.id));
-  return { iter: 0, genome: new Float32Array(0), recordings: envs.map((e) => clips.get(e.id)!), names: envs.map((e) => e.name), envCount: Math.max(1, envs.length), preview: true };
+  return { iter: 0, genome: new Float32Array(0), recordings: envs.map((e) => clips.get(e.id)!), names: envs.map((e) => e.name), notes: envs.map((e) => e.description), envCount: Math.max(1, envs.length), preview: true };
 }
 
 function showTiles(): void {
@@ -482,7 +486,20 @@ function addCustom(): void {
 
 // ---- running
 
+// The plan above the stage: what each step holds now.
+const SOURCE_NAME: Record<Source, string> = { design: "Your design", founders: "Live founder", pool: "Seed pool", import: "Imported", saved: "Saved" };
+function showSteps(): void {
+  const plan = preview?.plan;
+  const neurons = plan ? plan.hiddenLayers.reduce((a, b) => a + b, 0) : 0;
+  $("stepCreature").textContent = plan ? `${SOURCE_NAME[source()]} · ${plan.rayCount} rays · ${neurons} neurons` : "Choose one";
+  const envs = selectedEnvs();
+  $("stepEnvs").textContent = envs.length === 0 ? "Choose at least one" : envs.length === 1 ? envs[0]!.name : `${envs.length} chosen`;
+  const { method, iterations } = runForm.read();
+  $("stepRun").textContent = `${iterations.toLocaleString("en-US")} ${method === "backprop" ? "updates" : "iterations"}`;
+}
+
 function updateStartButton(): void {
+  showSteps();
   const n = selectedEnvs().length;
   $("envSummary").textContent = summaryLine(n);
   $("envSummary").classList.toggle("warn", n === 0);
@@ -495,6 +512,7 @@ function updateStartButton(): void {
 
 function setState(s: RunState): void {
   state = s;
+  const focused = document.activeElement;
   pauseBtn.disabled = s === "idle";
   resetBtn.disabled = run === null;
   pauseBtn.textContent = s === "paused" ? "Resume" : "Pause";
@@ -503,11 +521,15 @@ function setState(s: RunState): void {
   grid.paused = s === "paused";
   const phase = phaseOf(s, run !== null);
   $("phase").textContent = PHASE_TEXT[phase];
-  $("phase").className = `phase ${phase}`;
+  $("phase").dataset.state = phase;
+  $("rlPage").dataset.run = phase; // the plan before a run, its progress after the start (arena.css)
+  $("setup").classList.toggle("locked", s !== "idle");
   tilesBox.dataset.phase = phase;
   syncMaxNote();
   showGallery();
   updateStartButton();
+  handFocusOn(focused, [startBtn], pauseBtn);
+  handFocusOn(focused, [pauseBtn, resetBtn], startBtn);
   layoutTiles();
 }
 
@@ -743,7 +765,10 @@ $("poolEntry").addEventListener("change", showStart);
 $("liveFounder").addEventListener("change", showFounderBlurb);
 $("saved").addEventListener("change", showStart);
 designForm.init($<HTMLFormElement>("setup"), showStart);
-runForm.init($<HTMLFormElement>("setup"), () => render());
+runForm.init($<HTMLFormElement>("setup"), () => {
+  render();
+  showSteps();
+});
 document.querySelectorAll<HTMLInputElement>("input[name=source]").forEach((el) => el.addEventListener("change", showStart));
 // A trained start gets the low backprop rate. Only a switch between design and a trained source sets it, so a rate typed in stays.
 let trainedRate = false;
@@ -797,16 +822,13 @@ grid.onFinished = () => {
 };
 
 // Sidebar tabs: one settings group at a time, so the laptop height holds it without a long scroll.
-const tabs = document.querySelectorAll<HTMLButtonElement>(".side-tabs [data-tab]");
-function showTab(id: string): void {
-  for (const t of tabs) {
-    const on = t.dataset.tab === id;
-    t.setAttribute("aria-selected", String(on));
-    $(t.dataset.tab!).classList.toggle("tab-off", !on);
-  }
-}
-tabs.forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab!)));
-showTab("settings");
+const dock = initDock($("rlPage"));
+dock.show("settings");
+document.querySelectorAll<HTMLButtonElement>(".step").forEach((b) => b.addEventListener("click", () => {
+  dock.show(b.dataset.step!);
+  const panel = document.querySelector<HTMLElement>("#rlPage .panel")!;
+  if (panel.getBoundingClientRect().top > innerHeight / 2) panel.scrollIntoView({ block: "start" }); // on a phone the panel is below the stage
+}));
 
 // Page sections: RL training, and Self-play, which loads on first use so the training page starts as before.
 const modes = document.querySelectorAll<HTMLButtonElement>(".mode-tabs [data-mode]");
@@ -835,6 +857,8 @@ function showMode(id: string): void {
 modes.forEach((t) => t.addEventListener("click", () => showMode(t.dataset.mode!)));
 
 initTooltips($("tooltip"));
+initPopovers();
+initLockedPeek();
 bindGentle($<HTMLInputElement>("gentle"), (on) => send({ type: "gentle", on }));
 designForm.fill(DEFAULT_DESIGN);
 runForm.fill(DEFAULT_RUN);

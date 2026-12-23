@@ -1,4 +1,5 @@
 import "./base.css";
+import "./frame.css";
 import "./style.css";
 import "./ecosystem.css";
 import "./live.css";
@@ -23,6 +24,7 @@ import { LineagePanel, lineageColor, rowLiving } from "./ui/lineagePanel.ts";
 import { BOARD_SPECS, LeaderPanel } from "./ui/leaderPanel.ts";
 import { formatBirth, formatPlan } from "./ui/ecoPage.ts";
 import { initCard } from "./ui/overlays.ts";
+import { initDock } from "./ui/dock.ts";
 import { initTooltips } from "./ui/tooltip.ts";
 import { $, durationText, setTile } from "./ui/page.ts";
 import type { SelectedDetails } from "./worker/ecoProtocol.ts";
@@ -97,7 +99,6 @@ const chip = $("chip");
 const versionEl = $("version");
 versionEl.textContent = versionLabel(null); // the page's own version until the server says hello
 watchFreshness($<HTMLButtonElement>("freshReload"));
-const mobile = window.matchMedia("(max-width: 700px)").matches;
 const camera = new Camera(1, 1, 1, 1);
 const renderer = new EcoRenderer();
 const births = new BirthRings();
@@ -109,12 +110,13 @@ const nf = new Intl.NumberFormat("en-US");
 const engine: EcoConfig = structuredClone(DEFAULT_ECO_CONFIG);
 
 initTooltips($("tooltip"));
-initCard($("legendCard"), `${STORE}.legend`, mobile);
+const dock = initDock(document.querySelector<HTMLElement>(".layout")!, `${STORE}.dock`);
+initCard($("legendCard"), `${STORE}.legend`, true);
 initCard($("selectedCard"), `${STORE}.selected`, false);
-const brainPanel = initCard($("brainCard"), `${STORE}.brain`, mobile);
+const brainPanel = initCard($("brainCard"), `${STORE}.brain`, false);
 initCard($("graphCard"), `${STORE}.graph`, false);
-initCard($("lineageCard"), `${STORE}.lineage`, mobile);
-initCard($("leaderCard"), `${STORE}.leaders`, mobile);
+initCard($("lineageCard"), `${STORE}.lineage`, false);
+initCard($("leaderCard"), `${STORE}.leaders`, true);
 const brainView = new BrainView($<HTMLCanvasElement>("brainView"));
 const graph = new PopulationGraph($<HTMLCanvasElement>("graphView"));
 const lineages = new LineagePanel($("lineageCard"), (f) => {
@@ -189,6 +191,7 @@ function fmtUptime(s: number): string {
 function onState(state: LinkState, retryInS: number, tabs = 0): void {
   clearInterval(retryTimer);
   $("offline").hidden = state !== "offline";
+  $("entryLive").parentElement!.dataset.state = state; // colours its dot
   $("worldLoading").hidden = revealAt >= 0 || (state !== "connecting" && state !== "live");
   if (state !== "live") {
     addPanel.disconnected();
@@ -363,18 +366,6 @@ function syncCanvas(): number {
   return dpr;
 }
 
-// Shifts the view centre into the part of the canvas the overlay cards leave free. Phones have the cards below the canvas.
-function overlayShift(): number {
-  const stack = document.querySelector<HTMLElement>(".ov-stack");
-  if (!stack || getComputedStyle(stack).position !== "absolute") return 0;
-  const c = canvas.getBoundingClientRect();
-  // The open cards only: folded ones are small chips, and with all folded the creature is centred in the whole view.
-  let right = c.left;
-  for (const card of stack.querySelectorAll<HTMLElement>(":scope > .ov:not(.min):not([hidden])")) right = Math.max(right, card.getBoundingClientRect().right);
-  if (right <= c.left || c.right - right < 0.4 * c.width) return 0;
-  return ((right - c.left) / 2) * (canvasW / c.width);
-}
-
 function setFollowing(on: boolean): void {
   following = on;
   $("follow").setAttribute("aria-pressed", String(on));
@@ -386,7 +377,6 @@ function clearSelection(): void {
   pendingFollow = false;
   setFollowing(false);
   camera.follow(null);
-  camera.setFocusOffset(0, 0);
   $("selectedCard").classList.remove("has-sel");
   $("brainCard").hidden = true;
   markRecords();
@@ -402,7 +392,9 @@ function followSelected(): void {
 }
 
 // Follows creature id: asks the server for its details and zooms in once it is on screen.
-function select(id: number): void {
+// open: also opens the Creature tab. Not when the page follows on by itself: that would take the visitor from the tab they are in.
+function select(id: number, open = true): void {
+  if (open) dock.show("creature");
   if (selection?.id === id) return;
   selection = { id, last: null, founderName: "", founderStarter: false, birth: null, died: false, genome: null, brain: null, zoomed: false, aimedZoom: 0 };
   link.select(id); // replaces the last one on the server: one message per click, so the select rate is not spent on letting go
@@ -421,7 +413,7 @@ function followSpan(rayLength: number): number {
 }
 
 function followZoom(rayLength: number): number {
-  return Math.min(canvasW - 2 * overlayShift(), canvasH) / followSpan(rayLength);
+  return Math.min(canvasW, canvasH) / followSpan(rayLength);
 }
 
 function zoomToSelection(): void {
@@ -430,10 +422,8 @@ function zoomToSelection(): void {
   const i = scene.slotOf(s.id);
   if (i < 0) return;
   s.zoomed = true;
-  const shift = overlayShift();
   const rayLength = s.last?.plan.rayLength ?? engine.creature.rayLength;
   camera.cancel();
-  camera.setFocusOffset(shift, 0);
   camera.animateTo(scene.views.x[i]!, scene.views.y[i]!, followZoom(rayLength));
   s.aimedZoom = camera.goal.zoom;
   pendingFollow = true;
@@ -673,6 +663,7 @@ let deadBrainDrawn: Selection | null = null;
 function drawBrain(now: number): void {
   const s = selection;
   if (!s?.brain || !s.last || !brainPanel.isExpanded() || now - lastBrainAt < BRAIN_INTERVAL_MS) return;
+  if ($("brainView").clientWidth === 0) return; // the panel is folded: nothing would be drawn, and a dead brain is drawn only once
   if (s.died) {
     if (deadBrainDrawn === s) return; // the dead brain is drawn once
     deadBrainDrawn = s;
@@ -823,7 +814,6 @@ $("zoomFit").addEventListener("click", () => {
   pendingFollow = false;
   setFollowing(false);
   camera.follow(null);
-  camera.setFocusOffset(0, 0);
   camera.animateToFit();
 });
 $("worldView").addEventListener("click", () => {
@@ -863,7 +853,7 @@ function followNextCopy(dead: number): void {
   if (next === undefined) return;
   setTimeout(() => {
     if (selection?.id !== dead || scene.slotOf(next) < 0) return; // the visitor picked something else meanwhile
-    select(next);
+    select(next, false);
     setHighlight(rowOf(next)); // a copy's family is counted in its name's row
   }, 1500);
 }

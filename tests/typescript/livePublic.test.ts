@@ -223,6 +223,123 @@ describe("public server: connections", () => {
   });
 });
 
+describe("public server: joins", () => {
+  // Red before: every join ran a stats pass that took the due history sample, so a held viewer missed it, and 30 joins cost 30 passes.
+  it("a viewer that joins and leaves, at the accept rate, never takes the history sample from an open page", async () => {
+    const port = 62561;
+    const world = new LiveWorld(smallConfig(), null);
+    await serve(port, { statsEveryMs: 300 }, world);
+    const a = viewer(port);
+    await a.status;
+    const samples = (): number => a.texts.filter((m) => "sample" in m).length;
+    const dt = world.config.dt;
+    for (let round = 1; round <= 3; round++) {
+      world.eco.tick += Math.ceil(25 / dt); // a sample (every 20 simulated seconds) is due before the next stats loop
+      for (let k = 0; k < 4; k++) {
+        const b = viewer(port);
+        expect(await b.status).toBe("hello");
+        b.ws.terminate();
+        await b.closed;
+      }
+      await vi.waitFor(() => expect(samples()).toBe(round), { timeout: 3000 });
+    }
+  });
+
+  it("30 joins cost no stats pass; the joiner gets the last broadcast stats without the samples, or none before the first", async () => {
+    const port = 62562;
+    const world = new LiveWorld(smallConfig(), null);
+    const observe = vi.spyOn(world.chronicle, "observe");
+    await serve(port, { statsEveryMs: 60_000 }, world);
+    let stats = 0;
+    for (let i = 0; i < 30; i++) {
+      const v = viewer(port);
+      expect(await v.status).toBe("hello");
+      stats += v.texts.filter((m) => m.t === "stats").length;
+      v.ws.terminate();
+      await v.closed;
+    }
+    expect(observe).toHaveBeenCalledTimes(0); // 30 before
+    expect(stats).toBe(0); // no loop has run yet in this world
+  });
+
+  it("a joiner gets the stats the loop last sent, with the current viewer count and no samples, and none from before a reseed", async () => {
+    const port = 62563;
+    const world = new LiveWorld(smallConfig(), null);
+    world.eco.tick += Math.ceil(25 / world.config.dt);
+    await serve(port, { statsEveryMs: 300 }, world);
+    const a = viewer(port);
+    await a.status;
+    await vi.waitFor(() => expect(a.texts.some((m) => m.t === "stats")).toBe(true));
+    const b = viewer(port);
+    await b.status;
+    await vi.waitFor(() => expect(b.texts.some((m) => m.t === "stats")).toBe(true));
+    const sb = b.texts.find((m) => m.t === "stats") as { viewers: number; sample?: number[]; lineageSample?: number[] } | undefined;
+    expect(sb).toBeDefined();
+    expect(sb!.viewers).toBe(2);
+    expect(sb!.sample).toBeUndefined();
+    expect(sb!.lineageSample).toBeUndefined();
+    world.onReseed?.();
+    const c = viewer(port);
+    await c.status;
+    expect(c.texts.some((m) => m.t === "stats")).toBe(false); // the new world's first stats come with the next loop
+  });
+
+  // Red before: the stats loop also runs with nobody watching, and its thin result (no lineages, best or depth) was cached for the first joiner.
+  it("the first joiner after an idle spell gets a full stats or none, never the loop's unviewed one", async () => {
+    const port = 62565;
+    const world = new LiveWorld(smallConfig(), null);
+    await serve(port, { statsEveryMs: 100 }, world);
+    await wait(450); // several loops with no viewer
+    const a = viewer(port);
+    await a.status;
+    await vi.waitFor(() => expect(a.texts.filter((m) => m.t === "stats").length).toBeGreaterThanOrEqual(2), { timeout: 3000 });
+    for (const m of a.texts.filter((m) => m.t === "stats") as unknown as { lineages?: unknown[]; best: unknown }[]) {
+      expect(m.lineages?.length).toBeGreaterThan(0);
+      expect(m.best).not.toBeNull();
+    }
+  });
+
+  // Red before: the cached stats carried the old name for up to a second, so a joiner after a moderation action saw it.
+  it("after an admin rename or blank-name a joiner gets no cached stats, so it never sees the old name", async () => {
+    const port = 62566;
+    const world = new LiveWorld(smallConfig(), null);
+    await serve(port, { statsEveryMs: 3000 }, world); // the next loop is seconds away, so only a stall of seconds could fail the 100 ms check below
+    const a = viewer(port);
+    await a.status;
+    await vi.waitFor(() => expect(a.texts.some((m) => m.t === "stats")).toBe(true), { timeout: 8000 });
+    for (const act of [() => world.blankName("nobody"), () => world.renameName("nobody", "someone")]) {
+      await vi.waitFor(() => expect(a.texts.filter((m) => m.t === "stats").length).toBeGreaterThan(0));
+      const n = a.texts.filter((m) => m.t === "stats").length;
+      await vi.waitFor(() => expect(a.texts.filter((m) => m.t === "stats").length).toBe(n + 1), { timeout: 8000 }); // a fresh loop has filled the cache
+      act();
+      const b = viewer(port);
+      await b.status;
+      await wait(100); // far inside the 3 s before the next loop
+      expect(b.texts.some((m) => m.t === "stats")).toBe(false);
+      b.ws.terminate();
+    }
+  }, 30_000);
+
+  // Red before: frameBytes was 0 until the first frame tick after a reseed, so room() admitted past what the byte budget fits.
+  // No frame tick runs after the reseed (whenIdle never settles), so the result does not depend on timing.
+  it("right after a reseed of a large world only as many viewers are admitted as the byte budget fits", async () => {
+    const port = 62564;
+    const world = new LiveWorld(smallConfig(), null);
+    Object.defineProperty(world.eco, "population", { configurable: true, get: () => MAX_POPULATION });
+    const { pub } = await serve(port, { acceptBurst: 100, statsEveryMs: 60_000 }, world);
+    await wait(300); // a frame tick ran: the old frameBytes is that of MAX_POPULATION
+    vi.spyOn(world, "whenIdle").mockImplementation(() => new Promise(() => {})); // no frame tick and no connect job from here on
+    await wait(300);
+    world.onReseed?.();
+    const fit = Math.floor(frameBudget(LIMITS) / creatureFrameBytes(MAX_POPULATION));
+    expect(fit).toBe(9);
+    let busy = 0;
+    for (const t of Array.from({ length: 20 }, () => viewer(port))) void t.status.then((x) => x === "busy" && busy++); // admitted ones get no hello here
+    await vi.waitFor(() => expect(busy + pub.viewers()).toBe(20), { timeout: 5000 });
+    expect(pub.viewers()).toBe(fit);
+  });
+});
+
 describe("public server: GET /stats", () => {
   it("answers two public numbers, small and cacheable, and every other request still gets a 426", async () => {
     const port = 62418;

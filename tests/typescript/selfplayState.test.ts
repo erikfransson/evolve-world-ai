@@ -2,6 +2,7 @@ import { applyOut, curves, emptyView, envBars, heldChange, opponentMix, OPPONENT
 import { DEFAULT_SELFPLAY, SELFPLAY_FORM, matchPreset, presetConfig, presetFor, settingsOf } from "../../src/typescript/src/ui/selfplayForm.ts";
 import { foundersEnvs, foundersScores } from "../../src/typescript/src/sim/rl/heldScore.ts";
 import type { RoundLog } from "../../src/typescript/src/sim/rl/selfplayCore.ts";
+import { testRng } from "./helpers.ts";
 import type { SelfPlayOut } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
 import { SELFPLAY_PRESETS } from "../../src/typescript/src/worker/selfPlayProtocol.ts";
 
@@ -124,7 +125,6 @@ describe("the form", () => {
 describe("the held-out check's reading", () => {
   const byEnv = (b: number, c: number, l: number, s: number) => ({ "bloom-race": b, "crags-brawl": c, blight: l, "six-realms": s });
   const sc = (survival: number, se = 0.03, env = byEnv(0.7, 0.7, 0.7, 0.7)) => ({ ...score(survival), se, byEnv: env });
-  const run = (start: number, ...later: number[]) => ({ start: sc(start), helds: later.map((s, i) => ({ round: (i + 1) * 10, score: sc(s) })) });
 
   it("lists survival per founders env in the envs' order, empty without the per-env part", () => {
     expect(envBars(sc(0.7, 0.03, byEnv(0.1, 0.2, 0.3, 0.4))).map((b) => [b.id, b.value])).toEqual([["bloom-race", 0.1], ["crags-brawl", 0.2], ["blight", 0.3], ["six-realms", 0.4]]);
@@ -132,16 +132,43 @@ describe("the held-out check's reading", () => {
     expect(envBars(score(0.7))).toEqual([]);
   });
 
-  it("is settled only after a history, when the last checks gained no more than noise", () => {
-    const flat = Array(SETTLE_CHECKS + 1).fill(0.7);
-    expect(settled(run(0.7, ...flat))).toBe(true);
-    expect(settled(run(0.7, ...flat.slice(2)))).toBe(false); // too few checks to compare
-    expect(settled(run(0.5, 0.6, 0.7, ...Array(SETTLE_CHECKS - 2).fill(0.7)))).toBe(false); // the last checks still gained over the start
-    expect(settled(run(0.6, 0.6, ...Array(SETTLE_CHECKS).fill(0.8)))).toBe(false); // a clear gain in the last window
-    expect(settled(run(0.6, 0.8, 0.8, ...Array(SETTLE_CHECKS).fill(0.79)))).toBe(true); // the best came earlier
-    expect(settled(run(0.7, ...Array(SETTLE_CHECKS).fill(0.7), 0.7 + 0.03))).toBe(true); // +1 SE is noise
-    expect(settled(run(0.7, ...Array(SETTLE_CHECKS).fill(0.7), 0.7 + 0.08))).toBe(false); // +2.7 SE is not
+  // Checks every 10 rounds of a run whose survival is f(check), each with standard error se; the round at which the note first shows.
+  const settledAt = (f: (check: number) => number, se: number, checks = 60): number | null => {
+    const at = (k: number) => ({ round: 10 * k, score: sc(f(k), se) });
+    for (let n = 1; n <= checks; n++) if (settled({ start: at(0).score, helds: Array.from({ length: n }, (_, k) => at(k + 1)) })) return 10 * n;
+    return null;
+  };
+
+  it("never calls a slow steady gain settled", () => {
+    for (const se of [0.01, 0.03, 0.063]) expect(settledAt((k) => 0.3 + 0.01 * k, se), `se ${se}`).toBeNull(); // 0.10 per 100 rounds
+    expect(settledAt((k) => 0.3 + 0.01 * k + 0.02 * (-1) ** k, 0.03)).toBeNull(); // the same gain under scatter
+  });
+
+  it("calls a flat run settled, later when each check is noisier, and never on a short history", () => {
+    expect(settledAt(() => 0.7, 0.01)).toBe(10 * (SETTLE_CHECKS - 1));
+    const [calm, noisy] = [settledAt(() => 0.7, 0.03)!, settledAt(() => 0.7, 0.063)!];
+    expect(calm).toBeLessThanOrEqual(150);
+    expect(noisy).toBeGreaterThan(calm);
+    expect(noisy).toBeLessThanOrEqual(300);
+    expect(settledAt((k) => 0.8 - 0.01 * k, 0.03)).not.toBeNull(); // a decline too: more rounds do not help
     expect(settled({ start: null, helds: [] })).toBe(false);
+  });
+
+  it("calls noisy flat runs settled, and seldom a noisy gain", () => {
+    const rng = testRng(3), se = 0.05, runs = 100;
+    const shown = (f: (k: number) => number): number => Array.from({ length: runs }, () => {
+      const y = Array.from({ length: 61 }, (_, k) => f(k) + se * rng.normal());
+      return settledAt((k) => y[k]!, se);
+    }).filter((r) => r !== null && r <= 400).length;
+    expect(shown(() => 0.6)).toBeGreaterThan(90);
+    expect(shown((k) => 0.3 + 0.01 * k)).toBeLessThan(10);
+  });
+
+  it("waits for a run that learned first and then went flat", () => {
+    const f = (k: number): number => 0.7 - 0.3 * Math.exp(-k / 5);
+    const at = settledAt(f, 0.03)!;
+    expect(at).toBeGreaterThan(150); // 95% of the gain is made by round 150
+    expect(at).toBeLessThanOrEqual(300);
   });
 
   it("hints at longer sight only when the patch envs lag the others", () => {

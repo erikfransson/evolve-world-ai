@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { AGGR_DEFAULTS, playProbe, randomBrain } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
 import type { AggrSetup } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
 import { charger } from "../../src/typescript/src/sim/rl/env.ts";
-import { loadLearners } from "../../src/typescript/src/t11Bench.ts";
+import { loadLearners } from "../../src/typescript/src/learnerSpec.ts";
 
 // Moving-target mode of the still-target probe: the targets are driven by non-attacking founder brains, their energy changes only by hits.
 

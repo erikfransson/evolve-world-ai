@@ -22,7 +22,7 @@ describe("live.css rule order", () => {
   it("no selector of live.css sets a property that a shared stylesheet sets for the same selector", () => {
     const live = props(css("live.css"));
     const clashes: string[] = [];
-    for (const shared of ["base.css", "style.css", "ecosystem.css"]) {
+    for (const shared of ["base.css", "header.css", "frame.css", "style.css", "ecosystem.css"]) {
       for (const [sel, names] of props(css(shared))) {
         for (const n of live.get(sel) ?? []) if (names.has(n)) clashes.push(`${sel} { ${n} } in live.css and ${shared}`);
       }

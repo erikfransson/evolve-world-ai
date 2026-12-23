@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1d16" />
     <title>Ecosystem · Evolve World</title>
     <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -10,6 +11,162 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin />
   </head>
   <body>
+    <header class="banner"><part-header>ecosystem</part-header><div id="runChip" class="chip" data-state="idle" role="status">Ready</div></header>
+    <main class="layout" data-phase="idle">
+      <aside class="panel">
+        <header class="dock-head">
+          <h1>Ecosystem</h1>
+          <p>Your own world, running in this tab.</p>
+        </header>
+        <div class="dock-tabs" role="tablist" aria-label="Panel">
+          <button type="button" role="tab" data-pane="setup" aria-controls="paneSetup" aria-selected="true">Setup</button>
+          <button type="button" role="tab" data-pane="world" aria-controls="paneWorld" aria-selected="false">World</button>
+          <button type="button" role="tab" data-pane="creature" aria-controls="paneCreature" aria-selected="false">Creature</button>
+        </div>
+        <div class="dock-body">
+          <div id="paneSetup" class="pane" role="tabpanel" aria-label="Setup">
+            <form id="setup" autocomplete="off">
+              <div class="group-head">
+                <h2>Settings</h2>
+                <part-lock-note>Locked while this run lasts. Reset to change them.</part-lock-note>
+              </div>
+              <fieldset id="settings"></fieldset>
+            </form>
+          </div>
+          <div id="paneWorld" class="pane" role="tabpanel" aria-label="World" hidden>
+            <p class="pane-empty">Press Start to see the numbers, the population graph and the families of the world.</p>
+            <dl class="stats">
+              <div class="tile accent"><dt>Population<part-tip>Creatures alive now.</part-tip></dt><dd id="statPop">-</dd></div>
+              <div class="tile"><dt>Births<part-tip>Creatures born since the start.</part-tip></dt><dd id="statBirths">-</dd></div>
+              <div class="tile"><dt>Deaths<part-tip>Creatures that starved, ate poison or otherwise died since the start.</part-tip></dt><dd id="statDeaths">-</dd></div>
+              <div class="tile"><dt>Food items<part-tip>Pieces of food lying in the world now.</part-tip></dt><dd id="statFood">-</dd></div>
+              <div class="tile"><dt>Poison items<part-tip>Pieces of poison lying in the world now.</part-tip></dt><dd id="statPoison">-</dd></div>
+              <div class="tile"><dt>Simulated time<part-tip>How long the world has run, in simulated time.</part-tip></dt><dd id="statTime">-</dd></div>
+              <div class="tile" id="statSeasonTile" hidden><dt>Season<part-tip>The season now, and how fast food grows back compared with mid-summer.</part-tip></dt><dd id="statSeason">-</dd></div>
+              <div class="tile"><dt>Deepest family<part-tip>Most generations between a living creature and the founder of its family. A founder has depth 0.</part-tip></dt><dd id="statDepth">-</dd></div>
+              <div class="tile"><dt>Speed<part-tip>How many simulated seconds pass in a real second. Fewer than the speed you chose when your computer cannot keep up.</part-tip></dt><dd id="statSpeed">-</dd></div>
+            </dl>
+            <section id="graphCard" class="ov">
+              <header class="ov-head"><h2>Population</h2><part-fold>population</part-fold></header>
+              <div class="ov-body">
+                <canvas id="graphView"></canvas>
+                <div class="fit-foot"><span class="key pop">creatures</span><span class="key food">food</span><span class="fit-note">simulated time</span></div>
+              </div>
+            </section>
+            <section id="lineageCard" class="ov ov-lineage">
+              <header class="ov-head"><h2>Families</h2><part-fold>families</part-fold></header>
+              <div class="ov-body">
+                <div class="lin-bar" role="img" aria-label="Share of living creatures by founder"></div>
+                <ul class="lin-list"></ul>
+                <canvas class="lin-graph" aria-label="Share of each family over simulated time"></canvas>
+                <div class="fit-foot"><span class="fit-note">share of creatures · simulated time</span><button class="lin-clear secondary" type="button" hidden>Show all</button></div>
+              </div>
+            </section>
+            <section id="traitCard" class="ov ov-traits">
+              <header class="ov-head"><h2>Traits now</h2><part-fold>traits</part-fold></header>
+              <div class="ov-body"><ul class="trait-list"></ul><p class="stat-note">Living creatures now. Bars run from the lowest to the highest value.</p></div>
+            </section>
+            <section id="leaderCard" class="ov ov-leaders">
+              <header class="ov-head"><h2>Records</h2><part-fold>records</part-fold></header>
+              <div class="ov-body"><ul class="lead-list"></ul><p class="stat-note">This run so far, dead creatures included. Times are simulated time lived.</p></div>
+            </section>
+          </div>
+          <div id="paneCreature" class="pane" role="tabpanel" aria-label="Creature" hidden>
+            <p class="pane-empty">Start the world, then click a creature to see what it sees and thinks.</p>
+            <section id="selectedCard" class="ov ov-selected" hidden>
+              <header class="ov-head">
+                <h2>Selected creature</h2> <span id="selId" class="sel-id sel-only"></span>
+                <part-fold>selected creature</part-fold>
+              </header>
+              <div class="ov-body sel-body">
+                <div class="sel-only sel-energy">
+                  <div class="meter" role="meter" id="selMeter" aria-label="Energy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="selFill"></span></div>
+                  <span id="selEnergy" class="sel-energy-val">-</span>
+                </div>
+                <dl class="sel-only sel-facts">
+                  <div><dt>Age</dt><dd id="selAge">-</dd></div>
+                  <div><dt>Children</dt><dd id="selChildren">-</dd></div>
+                  <div><dt>Kills</dt><dd id="selKills">-</dd></div>
+                  <div><dt>Food eaten</dt><dd id="selEaten">-</dd></div>
+                  <div><dt>Family depth</dt><dd id="selDepth">-</dd></div>
+                </dl>
+                <p class="sel-only sel-plan" id="selPlan"></p>
+                <p class="sel-only sel-burn" title="Energy per second. Base pays for living, vision and neurons. Now adds old age, turning and thrust, the push forward."><span>Energy use</span><span><b id="selBase">-</b> base</span><span><b id="selDrain">-</b> now</span><span>per second</span></p>
+                <button id="selFounder" class="sel-only sel-founder" type="button" title="Highlight this founder's family in the world"><i id="selFounderSw"></i><span id="selFounderText"></span></button>
+                <p class="sel-hint">Click a creature or pick one:</p>
+                <div class="sel-pick" role="group" aria-label="Pick a creature">
+                  <button id="pickAge" class="secondary" type="button" title="Select the oldest living creature">Oldest</button>
+                  <button id="pickChildren" class="secondary" type="button" title="Select the living creature with the most children">Most children</button>
+                  <button id="pickEaten" class="secondary" type="button" title="Select the living creature that has eaten the most food">Most food</button>
+                  <button id="pickKills" class="secondary" type="button" title="Select the living creature that has killed the most others in bumps it survived">Most kills</button>
+                </div>
+                <div class="sel-only sel-actions">
+                  <button id="follow" class="secondary" type="button" aria-pressed="false" title="Keep the view centred on this creature">Follow</button>
+                  <button id="worldView" class="secondary" type="button" title="Zoom out to the whole world">World view</button>
+                </div>
+              </div>
+            </section>
+            <section id="brainCard" class="ov ov-brain" hidden>
+              <header class="ov-head"><h2>Brain</h2><part-fold>brain</part-fold></header>
+              <div class="ov-body"><canvas id="brainView"></canvas></div>
+            </section>
+          </div>
+        </div>
+      </aside>
+      <section class="stage has-controls">
+        <canvas id="view" tabindex="0" aria-label="World view. Drag to pan, scroll or pinch to zoom, arrow keys pan, plus and minus zoom, 0 fits the world."></canvas>
+        <div id="note" class="note"></div>
+        <div class="hud">
+          <part-dock-toggle></part-dock-toggle>
+          <div id="timer" class="timer plate" title="Simulated time" hidden></div>
+        </div>
+        <part-zoom-keys>Fit world to view</part-zoom-keys>
+        <section id="legendCard" class="ov ov-legend plate">
+          <header class="ov-head"><h2>Legend</h2><part-fold>legend</part-fold></header>
+          <ul class="ov-body legend">
+            <li><svg viewBox="0 0 20 20" aria-hidden="true"><clipPath id="swClip"><circle cx="10" cy="10" r="8" /></clipPath><circle cx="10" cy="10" r="8" fill="rgba(15, 23, 20, 0.85)" /><rect x="0" y="8.4" width="20" height="12" fill="hsl(200, 75%, 58%)" clip-path="url(#swClip)" /><circle cx="10" cy="10" r="8" fill="none" stroke="hsl(200, 75%, 58%)" stroke-width="1.6" /></svg>Creature (fill = energy)</li>
+            <li><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="#eef5f1" stroke-width="1.6" /></svg>Selected creature</li>
+            <li><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="5" fill="#4ade80" /></svg>Food</li>
+            <li><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="5" fill="#e040fb" /></svg>Poison</li>
+          </ul>
+        </section>
+        <div class="transport plate">
+          <div class="buttons">
+            <button id="start" class="primary" type="button">Start</button>
+            <button id="pause" class="secondary" type="button" disabled>Pause</button>
+            <button id="reset" class="secondary" type="button" disabled>Reset</button>
+          </div>
+          <div class="speed"><span class="lbl"><span class="name">Speed</span><part-tip>How fast the world runs compared with real time. 1× is real time. Max simulates as fast as possible and draws only a few frames per second.</part-tip></span>
+            <div id="speedSeg" class="seg" role="radiogroup" aria-label="Speed">
+              <label><input type="radio" name="speed" value="1" /><span>1×</span></label>
+              <label><input type="radio" name="speed" value="2" /><span>2×</span></label>
+              <label><input type="radio" name="speed" value="4" checked /><span>4×</span></label>
+              <label><input type="radio" name="speed" value="8" /><span>8×</span></label>
+              <label><input type="radio" name="speed" value="16" /><span>16×</span></label>
+              <label><input type="radio" name="speed" value="32" /><span>32×</span></label>
+              <label><input type="radio" name="speed" value="max" /><span>Max</span></label>
+            </div>
+          </div>
+          <details class="pop">
+            <part-view-button></part-view-button>
+            <div class="pop-box">
+              <div class="toggle"><span class="lbl"><label class="name" for="rays">Show rays</label><part-tip>Draw the vision rays of the selected creature, coloured by what they hit.</part-tip></span><input id="rays" type="checkbox" role="switch" checked /></div>
+              <part-gentle></part-gentle>
+            </div>
+          </details>
+        </div>
+        <div id="extinct" class="scrim" hidden>
+          <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="extinctTitle">
+            <h2 id="extinctTitle">Extinct</h2>
+            <p>Every creature has died. Reseed starts again with new founders and a new seed, or edit the settings and try again.</p>
+            <div class="dialog-actions">
+              <button id="reseed" class="primary" type="button">Reseed</button>
+              <button id="editSettings" class="secondary" type="button">Edit settings</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
     <script type="module" src="../src/ecosystem.ts"></script>
     <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
   </body>

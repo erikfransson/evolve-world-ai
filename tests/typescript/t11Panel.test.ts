@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { AGGR_DEFAULTS, SCRIPTS, runProbe } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
 import { AGGR_CONFIGS, aggrSetup, formatPanel, pairedSelectivity, parsePanelArgs, runPanel } from "../../src/typescript/src/t11Panel.ts";
-import { loadLearners } from "../../src/typescript/src/t11Bench.ts";
+import { loadLearners } from "../../src/typescript/src/learnerSpec.ts";
 
 const FOUNDERS = resolve(import.meta.dirname, "../../src/typescript/public/live-founders.json");
 const seeds = [7000, 7001, 7002, 7003];

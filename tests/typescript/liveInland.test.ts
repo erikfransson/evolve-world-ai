@@ -3,8 +3,7 @@ import { spawnSync } from "node:child_process";
 // @ts-expect-error the web tsconfig finds no types for the server's ws
 import { WebSocket } from "../../server/node_modules/ws/wrapper.mjs";
 import { startPublic } from "../../server/src/public.ts";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAP_LIMITS, ITEM_HEADROOM, LIMITS, LIVE, MAX_POPULATION, ITEM_SLOT_SHARE, MAX_FOUNDERS_FILE_BYTES, MAX_SEED_FOUNDERS, SEED_COPIES, itemHeadroom, liveConfig } from "../../server/src/config.ts";
 import { lineageName, loadFounders, parseFounders } from "../../server/src/founders.ts";
@@ -32,11 +31,11 @@ import type { RockGeometry } from "../../src/typescript/src/ui/rockOutline.ts";
 import { builtMap, mapSpec, mapVersion } from "../../src/typescript/src/sim/maps/index.ts";
 import { terrainOf } from "../../src/typescript/src/sim/terrain.ts";
 import type { Terrain } from "../../src/typescript/src/sim/terrain.ts";
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 const FOUNDERS = new URL("../../src/typescript/public/live-founders.json", import.meta.url);
 const foundersJson = (): { founders: Record<string, unknown>[] } => JSON.parse(readFileSync(FOUNDERS, "utf8"));
-const tmp = (): string => mkdtempSync(join(tmpdir(), "evolve-inland-"));
+const tmp = (): string => scratchDir("evolve-inland-");
 // Deterministic draws in [0, 1).
 const seq = (seed: number): (() => number) => {
   let s = seed >>> 0;

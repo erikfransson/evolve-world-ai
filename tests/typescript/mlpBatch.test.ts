@@ -2,12 +2,15 @@ import { layerSizes, randomGenome } from "../../src/typescript/src/sim/brain.ts"
 import { layoutConfig, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import { envById } from "../../src/typescript/src/sim/rl/envs.ts";
 import { MlpBatch, MlpForward, SparseRows } from "../../src/typescript/src/sim/rl/mlpBatch.ts";
-import { Mlp, Ppo } from "../../src/typescript/src/sim/rl/ppo.ts";
+import { Mlp } from "../../src/typescript/src/sim/rl/mlp.ts";
+import { Ppo } from "../../src/typescript/src/sim/rl/ppo.ts";
 import type { PpoOptions } from "../../src/typescript/src/sim/rl/ppo.ts";
 import { createRng } from "../../src/typescript/src/sim/rng.ts";
 import { MlpKernel } from "../../src/typescript/src/sim/rl/mlpKernel.ts";
 import { setWasmDisabled } from "../../src/typescript/src/sim/wasm/loader.ts";
+import { backward } from "./mlpReference.ts";
 import { rlGeneratedSource } from "../../src/typescript/scripts/buildRlWasm.ts";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const bits = (a: ArrayLike<number>): string => Buffer.from(Float64Array.from(a).buffer).toString("hex");
@@ -45,7 +48,7 @@ describe("MlpBatch", () => {
     for (let s = 0; s < m; s++) {
       net.forward(params, obs, order[start + s]! * stride);
       for (let j = 0; j < used; j++) outOld.push(net.acts[sizes.length - 1]![j]!);
-      net.backward(params, dOut.subarray(s * nOut, (s + 1) * nOut), gOld);
+      backward(net, params, dOut.subarray(s * nOut, (s + 1) * nOut), gOld);
     }
 
     const batch = new MlpBatch(sizes, used, m);
@@ -137,37 +140,28 @@ describe("MlpKernel memory limits", () => {
   });
 });
 
-describe("Ppo batched update", () => {
+describe("Ppo update", () => {
   const env = { ...envById("nibble")!, seconds: 3 };
   const learner = randomLearner(env, 1);
   const sizes = layerSizes(layoutConfig(env.world), learner.plan);
-  const run = (batchedUpdate: boolean, options: Partial<PpoOptions>): string => {
-    const p = new Ppo([env], learner, sizes, { episodes: 2, epochs: 2, minibatch: 64, batchedUpdate, ...options }, 7, null, null);
+  // The state after four updates: theta, critic, log-std, all three Adam states, rng, counters and diagnostics.
+  const run = (options: Partial<PpoOptions>): string => {
+    const p = new Ppo([env], learner, sizes, { episodes: 2, epochs: 2, minibatch: 64, ...options }, 7, null, null);
     for (let k = 0; k < 4; k++) p.step();
-    return JSON.stringify([p.save(), p.lastKl, p.lastEpochs, p.lastDiag]); // theta, critic, log-std, all three Adam states, rng, counters
+    return createHash("sha256").update(JSON.stringify([p.save(), p.lastKl, p.lastEpochs, p.lastDiag])).digest("hex").slice(0, 16);
   };
+  afterEach(() => setWasmDisabled(false));
 
-  it("gives the same theta, critic and Adam state as the one-sample loops after four updates", () => {
-    expect(run(true, {})).toBe(run(false, {}));
-  });
-
-  it("does so on the JS loops too (no WebAssembly)", () => {
-    const wasm = run(true, {});
-    setWasmDisabled(true);
-    try {
-      expect(run(true, {})).toBe(wasm);
-    } finally {
-      setWasmDisabled(false);
-    }
-  });
-
-  it("does so with an odd minibatch, return normalisation, diagnostics and a KL stop", () => {
-    const o = { minibatch: 37, returnNorm: true, diag: true, targetKl: 0.01, logStd: -1.2 };
-    expect(run(true, o)).toBe(run(false, o));
-  });
-
-  it("does so with the sample cap and a long-horizon discount", () => {
-    const o = { sampleCap: 150, gamma: 0.9997, lambda: 0.995, entropy: 0.001 };
-    expect(run(true, o)).toBe(run(false, o));
-  });
+  // The hashes come from the one-sample loops the matrices replaced.
+  for (const [name, options, hash] of [
+    ["defaults", {}, "f0bdaf880f387127"],
+    ["an odd minibatch, return normalisation, diagnostics and a KL stop", { minibatch: 37, returnNorm: true, diag: true, targetKl: 0.01, logStd: -1.2 }, "ee7a58f2495dac87"],
+    ["the sample cap and a long-horizon discount", { sampleCap: 150, gamma: 0.9997, lambda: 0.995, entropy: 0.001 }, "6862c61759357ab7"],
+  ] as [string, Partial<PpoOptions>, string][]) {
+    it(`trains the same weights as the one-sample loops, with and without WebAssembly: ${name}`, () => {
+      expect(run(options)).toBe(hash);
+      setWasmDisabled(true);
+      expect(run(options)).toBe(hash);
+    });
+  }
 });

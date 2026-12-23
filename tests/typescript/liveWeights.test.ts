@@ -1,6 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BIRTH_WEIGHT_CAP, LIMITS, MAX_LIVE_WEIGHTS, MAX_POPULATION, WEIGHT_RESERVE, liveConfig, mostCopies } from "../../server/src/config.ts";
 import { Saves, openWorld } from "../../server/src/saves.ts";
@@ -12,7 +11,7 @@ import { LiveWorld } from "../../server/src/liveWorld.ts";
 import { packSave } from "../../server/src/saveParse.ts";
 import { MAX_GENOME_FLOATS } from "../../src/typescript/src/sim/ecoState.ts";
 
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 
 // The brain-weight rail (MAX_LIVE_WEIGHTS): the most weights alive at once, the 5000 largest brains the memory and save limits are sized for.
 const FOUNDERS = loadFounders(new URL("../../src/typescript/public/live-founders.json", import.meta.url).pathname);
@@ -90,14 +89,14 @@ describe("brain weights of the live world", () => {
     const copies = Math.floor(BIRTH_WEIGHT_CAP / ORACLE.genome.length) + 1; // about 8200, below the room of 11900 a fresh world has
     const big = fresh();
     expect(() => big.seedFounders([ORACLE], Math.random, copies)).toThrow(/brain weights/);
-    const dir = mkdtempSync(join(tmpdir(), "evolve-weights-"));
+    const dir = scratchDir("evolve-weights-");
     const running = fresh();
     const saves = new Saves(running, new StateStore(dir));
     await openWorld(saves, running, dir, [ORACLE], () => {});
     await expect(saves.reset(copies, 1)).rejects.toThrow(/brain weights/);
     expect(new StateStore(dir).list().length).toBeGreaterThan(0); // nothing moved
 
-    const dir2 = mkdtempSync(join(tmpdir(), "evolve-weights-"));
+    const dir2 = scratchDir("evolve-weights-");
     writeFileSync(join(dir2, SEED_FILE), `${copies}\n`);
     const cut = fresh();
     const lines: string[] = [];

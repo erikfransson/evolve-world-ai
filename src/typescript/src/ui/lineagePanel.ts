@@ -3,10 +3,9 @@ import { LINEAGE_STRIDE, LINEAGE_TOP } from "../worker/ecoProtocol.ts";
 import { fitCanvas, graphFont } from "./canvas.ts";
 import { creatureStyle } from "./ecoScene.ts";
 import { formatAxisTime } from "./populationGraph.ts";
+import { themeColors } from "./themeColors.ts";
 
 const OTHERS_COLOR = "#5f7a6c";
-const AXIS_COLOR = "rgba(143, 174, 159, 0.5)";
-const TEXT_COLOR = "#8fae9f";
 const PAD = { left: 40, right: 8, top: 7, bottom: 19 }; // CSS px
 
 export const lineageColor = (hue: number): string => creatureStyle(hue, 0);
@@ -197,7 +196,7 @@ export class LineagePanel {
         if (r.founder >= 0) {
           row.dataset.founder = String(r.founder);
           (row as HTMLButtonElement).type = "button";
-          row.title = "Highlight this lineage in the world";
+          row.title = "Highlight this family in the world";
         }
         const sw = document.createElement("i");
         sw.style.background = r.color;
@@ -263,7 +262,7 @@ export class LineagePanel {
     const py = (share: number): number => PAD.top + h - share * h;
     ctx.font = graphFont();
     if (times.length === 0) {
-      ctx.fillStyle = TEXT_COLOR;
+      ctx.fillStyle = themeColors().label;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("Waiting for data", PAD.left + w / 2, PAD.top + h / 2);
@@ -281,9 +280,9 @@ export class LineagePanel {
     }
     ctx.globalAlpha = 1;
     ctx.lineWidth = 1;
-    ctx.strokeStyle = AXIS_COLOR;
+    ctx.strokeStyle = themeColors().axis;
     ctx.strokeRect(PAD.left, PAD.top, w, h);
-    ctx.fillStyle = TEXT_COLOR;
+    ctx.fillStyle = themeColors().label;
     ctx.textBaseline = "top";
     ctx.textAlign = "right";
     ctx.fillText("100%", PAD.left - 4, PAD.top - 3);

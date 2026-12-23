@@ -2,7 +2,7 @@ import { wrapAngle } from "../sim/angle.ts";
 import type { EcoConfig } from "../sim/ecoConfig.ts";
 import "../sim/maps/index.ts"; // the coordinator builds a named map for the world and its helpers
 import { planOf } from "../sim/sensors.ts";
-import { mapPartsOf, seedMapTerrain } from "../sim/terrain.ts";
+import { drawingPartsOf, seedMapTerrain } from "../sim/terrain.ts";
 import { Ecosystem } from "../sim/ecosystem.ts";
 import type { CreatureFrame, EcoCreature } from "../sim/ecosystem.ts";
 import type { PoolEntry } from "../sim/seedPool.ts";
@@ -241,7 +241,7 @@ export class EcoRunner {
   // Without the page's arrays the page cannot draw the map, so it gets this thread's once the world has built it.
   private shareMap(msg: Extract<EcoInMessage, { type: "start" }>): void {
     const { map, width, height } = msg.config.world;
-    const parts = msg.map || !map ? null : mapPartsOf(msg.config);
+    const parts = msg.map || !map ? null : drawingPartsOf(msg.config); // built here, wash included (seconds, in this worker: only when the page's own build failed)
     if (parts && map) this.post({ type: "map", name: map, width, height, parts }, []);
   }
 

@@ -1,11 +1,11 @@
 import { layerSizes, randomGenome } from "../../src/typescript/src/sim/brain.ts";
 import { BLANK_ENV, castFor, envConfig, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import type { EnvSpec, Learner } from "../../src/typescript/src/sim/rl/env.ts";
-import { playRollout } from "../../src/typescript/src/sim/rl/ppo.ts";
-import { SURVIVAL_REWARD, outlivedShare, playCrowd } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
+import { playRollout } from "../../src/typescript/src/sim/rl/rollout.ts";
+import { SURVIVAL_REWARD, playCrowd } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
 import type { CrowdGroup, CrowdTask, CrowdWorld } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
 import { buildWorld, configFor, draw } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
-import { loadLearners } from "../../src/typescript/src/t11Bench.ts";
+import { loadLearners } from "../../src/typescript/src/learnerSpec.ts";
 import { testRng } from "./helpers.ts";
 
 const FOUNDERS = new URL("../../src/typescript/public/live-founders.json", import.meta.url).pathname;
@@ -149,7 +149,10 @@ describe("playCrowd", () => {
       const d = draw((["plains", "famine", "brawl"] as const)[i % 3], 500 + i);
       const half = Math.floor(d.crowd / 2);
       const world = buildWorld(d, [{ name: "main", count: half, policy: 0, learner: founder }, { name: "copy", count: d.crowd - half, policy: null, learner: founder }]);
-      share += outlivedShare(playCrowd(world, { noiseSeed: 31 + i, policies: [p], repeat: 3, gamma: 0.9997, lambda: 0.995, everyTick: true }).outcomes, 0, 1).share / N;
+      const { outcomes } = playCrowd(world, { noiseSeed: 31 + i, policies: [p], repeat: 3, gamma: 0.9997, lambda: 0.995, everyTick: true });
+      const lives = (group: number): number[] => outcomes.filter((o) => o.group === group).map((o) => o.life);
+      const wins = lives(0).flatMap((a) => lives(1).map((b) => (a > b ? 1 : a === b ? 0.5 : 0)));
+      share += wins.reduce<number>((a, b) => a + b, 0) / wins.length / N;
     }
     expect(Math.abs(share - 0.5)).toBeLessThan(0.1);
   });
@@ -186,10 +189,18 @@ describe("playCrowd", () => {
     expect(deadOne.ret[deadOne.ret.length - 1]).toBeCloseTo(deadOne.rewards[deadOne.rewards.length - 1]!, 12);
   });
 
-  it("scores who outlived whom, ties half", () => {
-    const row = (id: number, group: number, life: number) => ({ id, group, life, alive: false, food: 0, poison: 0, kills: 0, energy: 0 });
-    const rows = [row(0, 0, 10), row(1, 0, 4), row(2, 1, 5), row(3, 1, 10)];
-    expect(outlivedShare(rows, 0, 1)).toEqual({ share: (1 + 0.5 + 0 + 0) / 4, pairs: 4 });
-    expect(outlivedShare(rows, 0, 0)).toEqual({ share: 0.5, pairs: 2 });
+  it("values the final state with no time left", () => {
+    // A critic that reads only the time left: V = 0.25 + tanh(time left).
+    const stride = sizes[0]! + 1;
+    const clock = new Float32Array(critic.length);
+    clock[stride - 1] = 1; // time left into the first hidden unit
+    clock[16 * stride + 16] = 1; // that unit into the output
+    clock[clock.length - 1] = 0.25; // the output's bias
+    const out = playCrowd(envWorld(41, 2, true, { ...env, seconds: 8, learnerEnergy: 300, rivals: [{ species: 0, count: 3, source: "self", energy: 20 }] }), task(4, { policies: [{ ...policy, critic: clock }] }));
+    const r = out.rollouts[0]![0]!;
+    expect(out.full && out.outcomes[0]!.alive).toBe(true);
+    expect(r.ret[0]! - r.adv[0]!).toBeCloseTo(0.25 + Math.tanh(1), 2); // the first sample has all of it left
+    expect(r.boot).toBeCloseTo(0.25, 9);
+    expect(r.vEnd).toBe(r.boot);
   });
 });

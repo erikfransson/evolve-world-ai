@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { crowdMetrics, playCrowd, CROWD_DEFAULTS } from "../../src/typescript/src/sim/rl/aggrCrowd.ts";
 import type { CrowdSetup } from "../../src/typescript/src/sim/rl/aggrCrowd.ts";
 import { charger } from "../../src/typescript/src/sim/rl/env.ts";
-import { loadLearners } from "../../src/typescript/src/t11Bench.ts";
+import { loadLearners } from "../../src/typescript/src/learnerSpec.ts";
 
 // Crowd mode of the selective-aggression bench: a learner among moving, eating founders. Short episodes (25 s) keep the file fast.
 

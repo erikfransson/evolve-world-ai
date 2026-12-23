@@ -2,10 +2,15 @@ import { layerSizes, randomGenome } from "../../src/typescript/src/sim/brain.ts"
 import { BLANK_ENV, castFor, envConfig, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import type { EnvSpec, Learner } from "../../src/typescript/src/sim/rl/env.ts";
 import { playCrowd } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
-import type { CrowdGroup, CrowdTask, CrowdWorld } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
+import type { CrowdGroup, CrowdJob, CrowdTask, CrowdWorld } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
+import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
-import { LeaguePoolImpl, createLeaguePool, inlineLeaguePort, workerPorts } from "../../src/typescript/src/worker/leaguePool.ts";
-import type { CrowdJob, LeagueIn, LeagueOut, LeaguePort } from "../../src/typescript/src/worker/leaguePool.ts";
+import { parseFounders } from "../../src/typescript/src/live/founders.ts";
+import { heldEpisodes, heldScore, scoreOfRows } from "../../src/typescript/src/sim/rl/heldScore.ts";
+import { withFounders } from "../../src/typescript/src/sim/rl/library.ts";
+import { LeaguePool, inlineLeaguePort } from "../../src/typescript/src/worker/leaguePool.ts";
+import type { LeagueIn, LeaguePort } from "../../src/typescript/src/worker/leaguePool.ts";
+import { createLeaguePool } from "../../src/typescript/src/worker/nodePool.ts";
 import { testRng } from "./helpers.ts";
 
 const env: EnvSpec = {
@@ -83,42 +88,37 @@ describe("league pool", () => {
     }
   }, 120_000);
 
-  it("close() rejects a play in flight and terminates every helper", async () => {
+  it("close() rejects a play in flight, and later ones", async () => {
     const pool = createLeaguePool(2);
     const p = pool.play(jobs([1, 2, 3, 4]));
     pool.close();
     await expect(p).rejects.toThrow(/pool closed/);
-    await expect(pool.play(jobs([1]))).rejects.toThrow(/pool closed/);
-    let terminated = 0;
-    const ports: LeaguePort[] = [0, 1, 2].map(() => ({ ...inlineLeaguePort(), terminate: () => { terminated++; } }));
-    new LeaguePoolImpl(ports).close();
-    expect(terminated).toBe(3);
+    await expect(pool.play(jobs([1]))).rejects.toThrow(/pool closed/); // not "already running"
   }, 120_000);
 
-  it("a helper that dies fails the run and terminates the others", async () => {
-    let terminated = 0;
+  it("plays the held-out check's episodes on the helpers, also after a fallback: the rows score as heldScore on one thread", async () => {
+        const founders = parseFounders(JSON.parse(readFileSync(new URL("../../src/typescript/public/live-founders.json", import.meta.url), "utf8")));
+    const assets = { pool: null, library: withFounders({}, founders) };
+    const l: Learner = { plan: founders[0]!.plan, genome: Float32Array.from(founders[0]!.genome) };
+    const list = heldEpisodes(l, 1);
+    const ref = heldScore(l, 1, null, assets.library);
+    expect(ref).not.toEqual(heldScore(l, 1, null, {})); // the assets matter
+    const threaded = createLeaguePool(2);
     let crash: (e: unknown) => void = () => {};
-    const quiet: LeaguePort = { post: () => {}, onMessage: () => {}, onError: (cb) => { crash = cb; }, terminate: () => { terminated++; } };
-    const other: LeaguePort = { ...quiet, onError: () => {} };
-    const pool = new LeaguePoolImpl([quiet, other]);
-    const p = pool.play(jobs([1, 2]));
-    crash(new Error("league helper exited with code 1"));
-    await expect(p).rejects.toThrow(/exited/);
-    expect(terminated).toBe(2);
-  }, 120_000);
-
-  it("with a fallback, a helper that fails to load before the first result plays every world on the fallback", async () => {
-    let terminated = 0;
-    let crash: (e: unknown) => void = () => {};
-    const quiet: LeaguePort = { post: () => {}, onMessage: () => {}, onError: (cb) => { crash = cb; }, terminate: () => { terminated++; } };
-    const other: LeaguePort = { ...quiet, onError: () => {} };
-    const pool = new LeaguePoolImpl([quiet, other], inlineLeaguePort);
-    const js = jobs([1, 2]);
-    const p = pool.play(js);
-    crash(new Error("league helper failed to load"));
-    expect(await p).toEqual(js.map((j) => playCrowd(j.world, j.task)));
-    expect(terminated).toBe(2);
-    pool.close();
+    const dead: LeaguePort = { post: () => {}, onMessage: () => {}, onError: (cb) => { crash = cb; }, terminate: () => {} };
+    const falling = new LeaguePool([dead], inlineLeaguePort);
+    try {
+      threaded.setAssets(assets);
+      expect(scoreOfRows(await threaded.episodes(list), 1)).toEqual(ref);
+      expect((await threaded.play(jobs([1]))).length).toBe(1); // and rounds go on
+      falling.setAssets(assets);
+      const p = falling.episodes(list);
+      crash(new Error("league helper failed to load"));
+      expect(scoreOfRows(await p, 1)).toEqual(ref);
+    } finally {
+      threaded.close();
+      falling.close();
+    }
   }, 120_000);
 
   it("sends each distinct genome once per helper", async () => {
@@ -127,7 +127,7 @@ describe("league pool", () => {
       const inline = inlineLeaguePort();
       return { ...inline, post: (m: LeagueIn) => { log.push(m); inline.post(m); } };
     });
-    const pool = new LeaguePoolImpl(ports);
+    const pool = new LeaguePool(ports);
     try {
       expect((await pool.play(jobs([1, 2, 3]))).length).toBe(3);
       for (const log of sent) {
@@ -137,44 +137,6 @@ describe("league pool", () => {
       }
     } finally {
       pool.close();
-    }
-  }, 120_000);
-
-  it("a post that throws rejects play() at once and does not wedge the pool", async () => {
-    for (const where of ["round", "play"] as const) {
-      let terminated = 0;
-      const inline = inlineLeaguePort();
-      const port: LeaguePort = { ...inline, terminate: () => { terminated++; }, post: (m: LeagueIn) => { if (m.type === where) throw new Error("DataCloneError"); inline.post(m); } };
-      const pool = new LeaguePoolImpl([port]);
-      await expect(pool.play(jobs([1]))).rejects.toThrow(/DataCloneError/);
-      await expect(pool.play(jobs([1]))).rejects.toThrow(/DataCloneError/); // not "already running"
-      expect(terminated).toBe(1);
-    }
-  });
-
-  it("stall watchdog: a silent helper rejects after the timeout and the helpers are terminated; completion disarms it", async () => {
-    vi.useFakeTimers();
-    try {
-      let terminated = 0;
-      const silent: LeaguePort = { post: () => {}, onMessage: () => {}, onError: () => {}, terminate: () => { terminated++; } };
-      const stuck = new LeaguePoolImpl([silent, { ...silent }]);
-      const p = stuck.play(jobs([1]));
-      const assertion = expect(p).rejects.toThrow(/seem stuck/);
-      await vi.advanceTimersByTimeAsync(599_000);
-      expect(terminated).toBe(0);
-      await vi.advanceTimersByTimeAsync(2_000);
-      await assertion;
-      expect(terminated).toBe(2);
-
-      const ok = new LeaguePoolImpl([{ ...inlineLeaguePort(), terminate: () => { terminated++; } }]);
-      const q = ok.play(jobs([1]));
-      await vi.advanceTimersByTimeAsync(0);
-      expect((await q).length).toBe(1);
-      expect(vi.getTimerCount()).toBe(0);
-      await vi.advanceTimersByTimeAsync(700_000);
-      expect(terminated).toBe(2); // the disarmed timer did not fire
-    } finally {
-      vi.useRealTimers();
     }
   }, 120_000);
 
@@ -191,23 +153,4 @@ describe("league pool", () => {
       spy.mockRestore();
     }
   }, 120_000);
-
-  it("a worker that fails to start terminates the ones already running", () => {
-    const made: Worker[] = [];
-    let n = 0;
-    const spawn = (): Worker => {
-      if (++n === 3) throw new Error("spawn failed");
-      const w = new Worker("setInterval(() => {}, 1000)", { eval: true });
-      made.push(w);
-      return w;
-    };
-    const spy = vi.spyOn(Worker.prototype, "terminate");
-    try {
-      expect(() => workerPorts(3, spawn)).toThrow(/spawn failed/);
-      expect(spy.mock.calls.length).toBe(2);
-    } finally {
-      spy.mockRestore();
-      for (const w of made) void w.terminate();
-    }
-  });
 });

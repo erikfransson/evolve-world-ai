@@ -460,9 +460,8 @@ describe("time-lapse state log, review round", () => {
   it("reads a file of repeated record starts in about a second", () => {
     const dir = fresh();
     writeFileSync(join(dir, "state-00000.evs"), Buffer.concat([S.MAGIC, Buffer.alloc(12 << 20, S.SYNC)])); // every head's length is past MAX_BODY
-    const t0 = performance.now(); // in a child with a time limit: the slow way takes hours and would block the test worker
-    expect(childOk(`const S = await import(${JSON.stringify(MOD)}); const got = [...S.readStateLog(${JSON.stringify(dir)})]; if (got.length !== 1 || got[0].type !== 0) process.exit(1);`)).toBe(true); // one skipped run, not 3 million
-    expect(performance.now() - t0).toBeLessThan(5000);
+    // In a child with a time limit: the slow way takes hours and would block the test worker. The bound is on its CPU time, which a busy machine stretches far less than the clock.
+    expect(childOk(`const S = await import(${JSON.stringify(MOD)}); const got = [...S.readStateLog(${JSON.stringify(dir)})]; if (got.length !== 1 || got[0].type !== 0) process.exit(1); const u = process.cpuUsage(); if (u.user + u.system > 5e6) process.exit(2);`)).toBe(true); // one skipped run, not 3 million
   });
 });
 

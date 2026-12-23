@@ -29,6 +29,7 @@ const dithered = (v: number, i: number, j: number, step: number): number => step
 // The wash's RGBA pixels, a pixel per raster node, which need no canvas (the build ships the Live map's, see live/mapAsset.ts).
 export function tintPixels(t: Terrain): Uint8ClampedArray<ArrayBuffer> {
   const w = t.weights!;
+  const paint = w.paint; // read once: the first read may build it
   const image = { data: new Uint8ClampedArray(4 * w.cols * w.rows) };
   const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
   const n = w.cols * w.rows;
@@ -42,9 +43,9 @@ export function tintPixels(t: Terrain): Uint8ClampedArray<ArrayBuffer> {
     layers[2]![k] = clamp01((food - RICH_TINT.from) / RICH_TINT.span) * RICH_TINT.alpha;
   }
   const sc = HAZE_SIGMA / w.cell;
-  const r = w.paint ? Math.max(1, Math.round((Math.sqrt(1 + 4 * sc * sc) - 1) / 2)) : Math.max(1, Math.round(BLUR_UNITS / w.cell / 2)); // three box passes of radius r have a variance of r (r + 1) cells^2
+  const r = paint ? Math.max(1, Math.round((Math.sqrt(1 + 4 * sc * sc) - 1) / 2)) : Math.max(1, Math.round(BLUR_UNITS / w.cell / 2)); // three box passes of radius r have a variance of r (r + 1) cells^2
   for (const layer of layers) boxBlur(layer, w.cols, w.rows, r);
-  const put = w.paint ? (v: number, i: number, j: number): number => dithered(v, i, j, PAINT_STEP) : (v: number): number => v; // the clamped array rounds
+  const put = paint ? (v: number, i: number, j: number): number => dithered(v, i, j, PAINT_STEP) : (v: number): number => v; // the clamped array rounds
   for (let k = 0; k < n; k++) {
     const x = ((k % w.cols) - GROUND_PAD) * w.cell;
     const y = (Math.floor(k / w.cols) - GROUND_PAD) * w.cell;
@@ -59,7 +60,7 @@ export function tintPixels(t: Terrain): Uint8ClampedArray<ArrayBuffer> {
       rgb = [rgb[0]! + a * tints[i]!.rgb[0], rgb[1]! + a * tints[i]!.rgb[1], rgb[2]! + a * tints[i]!.rgb[2]];
     }
     // A map's paint lies under the hazes, thinned a little where the wisps are thin so it is not a flat stamp.
-    const pa = w.paint ? (w.paint[4 * k + 3]! / 255) * (0.8 + 0.25 * (wisp - 0.6)) : 0;
+    const pa = paint ? (paint[4 * k + 3]! / 255) * (0.8 + 0.25 * (wisp - 0.6)) : 0;
     const ta = sum > 0 ? Math.min(1, top * wisp) : 0;
     const a = ta + pa * (1 - ta);
     if (a <= 0) continue;
@@ -67,10 +68,10 @@ export function tintPixels(t: Terrain): Uint8ClampedArray<ArrayBuffer> {
     const j = (k - i) / w.cols;
     for (let c = 0; c < 3; c++) {
       const tc = sum > 0 ? rgb[c]! / sum : 0;
-      const pc = pa > 0 ? w.paint![4 * k + c]! : 0;
+      const pc = pa > 0 ? paint![4 * k + c]! : 0;
       image.data[4 * k + c] = put((tc * ta + pc * pa * (1 - ta)) / a, i + c, j);
     }
-    image.data[4 * k + 3] = w.paint ? put(255 * a, i + 3, j + 1) : Math.round(255 * a);
+    image.data[4 * k + 3] = paint ? put(255 * a, i + 3, j + 1) : Math.round(255 * a);
   }
   return image.data;
 }

@@ -49,6 +49,21 @@ describe("BrainView layout", () => {
     expect(layout.xs[1]![0]).toBeGreaterThan(GRID_X + 5 * FEAT_DX); // hidden layer right of the grid
   });
 
+  it("gives each extra a row of its own in a tall view, and one shared row when that would crowd the rays", () => {
+    const sizes = layerSizes(DEFAULT_ECO_CONFIG);
+    const layout = buildLayout(fakeCtx().ctx, sizes, 6, 328, 250);
+    const ys = [...layout.ys[0]!];
+    const extras = layout.rays * 6;
+    expect(layout.extraRows).toBe(true);
+    expect(Array.from(layout.xs[0]!.subarray(extras, extras + 5))).toEqual(new Array(5).fill(layout.gridX));
+    const rows = [ys[extras - 1]!, ...ys.slice(extras, extras + 5), ...ys.slice(layout.memoryAt)];
+    rows.forEach((y, i) => i > 0 && y !== rows[i - 1] && expect(y - rows[i - 1]!).toBeGreaterThanOrEqual(9));
+    expect(Math.min(...ys)).toBeGreaterThan(0);
+    expect(Math.max(...ys)).toBeLessThan(250);
+    const many = 30 * 6 + (sizes[0]! - layout.rays * 6);
+    expect(buildLayout(fakeCtx().ctx, [many, ...sizes.slice(1)], 6, 328, 250).extraRows).toBe(false);
+  });
+
   function drawn(config: typeof DEFAULT_CONFIG | typeof DEFAULT_ECO_CONFIG, layout?: ReturnType<typeof inputLayout>) {
     const { canvas, calls } = fakeCanvas(300, 200);
     const sizes = layerSizes(config);

@@ -1,9 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
-import type { CrowdJob, LeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
-import type { CrowdResult } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
+import { createLeaguePool } from "../../src/typescript/src/worker/nodePool.ts";
+import type { LeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
+import type { CrowdJob, CrowdResult } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
 import { runSelfPlay } from "../../src/typescript/src/selfPlay.ts";
 import type { RoundLog, SelfPlayOptions } from "../../src/typescript/src/selfPlay.ts";
 import { HUNT, dummiesOf, draw } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
@@ -17,9 +17,10 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 // A pool that records every job and result it plays.
 function spy(): { pool: LeaguePool; jobs: CrowdJob[]; results: CrowdResult[] } {
-  const inner = createLeaguePool(1);
+  const pool = createLeaguePool(1);
+  const play = pool.play.bind(pool);
   const jobs: CrowdJob[] = [], results: CrowdResult[] = [];
-  const pool: LeaguePool = { play: async (js) => { const rs = await inner.play(js); jobs.push(...js); results.push(...rs); return rs; }, close: () => inner.close() };
+  pool.play = async (js) => { const rs = await play(js); jobs.push(...js); results.push(...rs); return rs; };
   return { pool, jobs, results };
 }
 const criticTimeColumn = (file: string): number[] => {

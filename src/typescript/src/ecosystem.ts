@@ -1,6 +1,7 @@
 import { Terrain, readyTerrainOf } from "./sim/terrain.ts";
 import { unpackMap } from "./sim/maps/mapParts.ts";
 import "./base.css";
+import "./frame.css";
 import "./style.css";
 import "./ecosystem.css";
 import { seasonFactor, seasonName, winterness } from "./sim/ecoConfig.ts";
@@ -16,9 +17,8 @@ import { buildSelectedBrain } from "./ui/ecoBrain.ts";
 import type { SelectedBrain } from "./ui/ecoBrain.ts";
 import { bindGentle, readGentle } from "./ui/gentle.ts";
 import { createEcoView } from "./ui/ecoPage.ts";
-import { paintTerrainLegend, syncTerrainLegend } from "./ui/terrainLegend.ts";
+import { paintTerrainLegend, syncTerrainLegend, terrainLegendHtml } from "./ui/terrainLegend.ts";
 import { ECOSYSTEM_PAGE, openingConfig } from "./ui/ecoModes.ts";
-import { ecoBody } from "./ui/ecoMarkup.ts";
 import { PageMaps } from "./ui/pageMaps.ts";
 import { createRenderHost } from "./ui/renderHost.ts";
 import type { RenderHost } from "./ui/renderHost.ts";
@@ -54,7 +54,7 @@ interface Selection {
 
 // This script runs the Ecosystem page.
 const PAGE = ECOSYSTEM_PAGE;
-document.body.insertAdjacentHTML("afterbegin", ecoBody(PAGE)); // the page structure comes from the spec; the HTML files only name the mode
+document.querySelector("#legendCard ul")!.insertAdjacentHTML("beforeend", terrainLegendHtml());
 // The page opens on the Normal preset.
 const NORMAL = openingConfig(PAGE);
 let config: EcoConfig = NORMAL; // the form's while idle, the run's while active
@@ -169,17 +169,6 @@ function syncCanvas(): number {
   return dpr;
 }
 
-// Shifts the view centre into the part of the canvas the overlay cards leave free. Phones have the cards below the canvas.
-function overlayShift(): number {
-  const stack = document.querySelector<HTMLElement>(".ov-stack");
-  if (!stack || getComputedStyle(stack).position !== "absolute") return 0;
-  const c = view.canvas.getBoundingClientRect();
-  const r = stack.getBoundingClientRect();
-  const free = c.right - r.right;
-  if (free < 0.4 * c.width) return 0; // too narrow to be worth it
-  return ((r.right - c.left) / 2) * (host!.backing().width / c.width);
-}
-
 function releaseLive(): void {
   if (live) recycle(live.msg);
   live = null;
@@ -191,7 +180,6 @@ function clearSelection(): void {
   pendingFollow = false;
   following = false;
   camera.follow(null);
-  camera.setFocusOffset(0, 0);
   send({ type: "select", id: null });
   view.setSelected(null);
 }
@@ -301,7 +289,7 @@ function createWorker(): Worker {
   w.onerror = (e) => {
     active = false;
     view.setPhase("idle");
-    view.setNote(`Run stopped: ${e.message}`);
+    view.setNote(`Run stopped: ${e.message || "the simulation script could not be loaded. Reload the page."}`);
   };
   return w;
 }
@@ -330,10 +318,8 @@ function selectBest(by: Board): void {
 
 function beginSelection(id: number, x: number, y: number, rayLength: number): void {
   selection = { id, details: null, last: null, brain: null, died: false };
-  const shift = overlayShift();
-  const zoom = Math.min(canvasW - 2 * shift, canvasH) / (SELECT_RAY_LENGTHS * rayLength);
+  const zoom = Math.min(canvasW, canvasH) / (SELECT_RAY_LENGTHS * rayLength);
   camera.cancel();
-  camera.setFocusOffset(shift, 0);
   camera.animateTo(x, y, zoom);
   pendingFollow = true;
   followAfter = camera.animationsCompleted + 1;

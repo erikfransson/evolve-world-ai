@@ -24,7 +24,7 @@ export type Regime = (typeof ALL_REGIMES)[number];
 export const LIVE_RULES = {
   world: { foodEnergy: 50, poisonDamage: 50 },
   eco: { collisionDamage: true, killEnergy: 5, thinkEvery: 1 },
-  creature: { rayCost: 0.01, neuronCost: 0.0025 },
+  creature: { rayCost: 0.01, neuronCost: 0.0025, thrustCost: 3 },
 } as const;
 
 export interface EcoPatch {
@@ -73,7 +73,7 @@ export const SEARCH = { patches: [1, 3] as [number, number], radius: [0.1, 0.22]
 export const ROAM = { clusters: [6, 9] as [number, number], radius: [34, 52] as [number, number], spaceMult: [1.15, 2] as [number, number], weight: [0.6, 1.4] as [number, number] } as const;
 export const EXPLORE = { patches: [3, 4] as [number, number], radius: [0.05, 0.08] as [number, number] } as const;
 
-// Energy a body burns per second while cruising (founder upkeep about 2.1 plus about half thrust at 4/s full-thrust cost). rho is the
+// Energy a body burns per second while cruising: founder upkeep about 2.1 plus about 0.6 thrust at LIVE_RULES' 3/s (it was half thrust at 4/s; the value stays, so draws do). rho is the
 // share of the crowd that this burn could keep alive on the world's food over T: rho = (start food + regrowth x T) x foodEnergy / (crowd x BURN x T).
 export const BURN = 4;
 export const STILL_UPKEEP = 2.1; // upkeep of a founder-like body, which a still body pays (planUpkeep: living 2 + rays + neurons)
@@ -151,7 +151,7 @@ export function draw(regime: Regime, seed: number, ray: number = SEARCH.baseRay)
   const patch: EcoPatch = {
     world: { width: size[0], height: size[1], foodDensity: food / per, poisonDensity: poison / per, foodEnergy: LIVE_RULES.world.foodEnergy, poisonDamage: LIVE_RULES.world.poisonDamage },
     eco: { maxPopulation: crowd, foodRegrow: regrow / per, foodMaxDensity: (s.capShare ? Math.round(total * s.capShare) : food) / per, poisonRegrow: 0, poisonMaxDensity: poison / per, collisionDamage: LIVE_RULES.eco.collisionDamage, killEnergy: LIVE_RULES.eco.killEnergy, thinkEvery: LIVE_RULES.eco.thinkEvery },
-    creature: { rayCost: LIVE_RULES.creature.rayCost, neuronCost: LIVE_RULES.creature.neuronCost },
+    creature: { ...LIVE_RULES.creature },
   };
   if (s.ramShare !== undefined) patch.eco.ramShare = s.ramShare;
   s.extra?.(patch, rng, { seconds });

@@ -2,8 +2,11 @@ import { createHash } from "node:crypto";
 import { layerSizes } from "../../src/typescript/src/sim/brain.ts";
 import { layoutConfig, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import { envById } from "../../src/typescript/src/sim/rl/envs.ts";
-import { Mlp, Ppo, computeGae, playRollout } from "../../src/typescript/src/sim/rl/ppo.ts";
-import type { PpoOptions, Rollout } from "../../src/typescript/src/sim/rl/ppo.ts";
+import { Mlp } from "../../src/typescript/src/sim/rl/mlp.ts";
+import { Ppo } from "../../src/typescript/src/sim/rl/ppo.ts";
+import { computeGae, playRollout } from "../../src/typescript/src/sim/rl/rollout.ts";
+import type { PpoOptions } from "../../src/typescript/src/sim/rl/ppo.ts";
+import type { Rollout } from "../../src/typescript/src/sim/rl/rollout.ts";
 
 const env = { ...envById("nibble")!, seconds: 3 };
 const learner = randomLearner(env, 1);
@@ -26,12 +29,12 @@ describe("Ppo defaults", () => {
   });
 });
 
-type Inner = { tasks(): Parameters<typeof playRollout>[2][]; critic: Float32Array };
+type Inner = { tasks(): Parameters<typeof playRollout>[2][] };
 const playBatch = (ppo: Ppo): Rollout[] => (ppo as unknown as Inner).tasks().map((t) => playRollout(env, learner.plan, t, null, {}));
 const criticAt = (ppo: Ppo, rollouts: Rollout[]): number[] => {
   const stride = sizes[0]! + 1;
   const net = new Mlp([stride, ppo.options.criticHidden, 1]);
-  const critic = (ppo as unknown as Inner).critic;
+  const critic = ppo.critic.raw;
   return rollouts.flatMap((r) => Array.from({ length: r.logp.length }, (_, k) => net.forward(critic, r.obs, k * stride)[0]!));
 };
 
@@ -106,32 +109,32 @@ describe("returnNorm", () => {
     }
     expect(err(norm)).toBeLessThan(0.3 * err(raw));
   });
-  type Norm = { updateReturnStats(r: Float64Array): void; criticN: Float32Array; rn: { mean: number; variance: number } };
+  type Norm = { updateStats(normed: Float32Array, r: Float64Array): void; normed: Float32Array; stats: { mean: number; variance: number } };
   // The trained copy's output, de-normalised (out * sd + mean): the function the critic stands for.
   const trainedAt = (ppo: Ppo, rollouts: Rollout[]): number[] => {
-    const n = ppo as unknown as Norm;
+    const n = ppo.critic as unknown as Norm;
     const stride = sizes[0]! + 1;
     const net = new Mlp([stride, ppo.options.criticHidden, 1]);
-    const sd = Math.max(Math.sqrt(n.rn.variance), 1e-3);
-    return rollouts.flatMap((r) => Array.from({ length: r.logp.length }, (_, k) => net.forward(n.criticN, r.obs, k * stride)[0]! * sd + n.rn.mean));
+    const sd = Math.max(Math.sqrt(n.stats.variance), 1e-3);
+    return rollouts.flatMap((r) => Array.from({ length: r.logp.length }, (_, k) => net.forward(n.normed, r.obs, k * stride)[0]! * sd + n.stats.mean));
   };
   it("keeps the critic's function unchanged when only the statistics move", () => {
     const ppo = make({ returnNorm: true });
-    const n = ppo as unknown as Norm;
-    n.updateReturnStats(Float64Array.from([2, 3, 1, 4]));
+    const n = ppo.critic as unknown as Norm;
+    n.updateStats(n.normed, Float64Array.from([2, 3, 1, 4]));
     const before = trainedAt(ppo, base);
-    n.updateReturnStats(Float64Array.from([500, 900, 4000, -300]));
+    n.updateStats(n.normed, Float64Array.from([500, 900, 4000, -300]));
     const after = trainedAt(ppo, base);
-    expect(n.rn.mean).toBeGreaterThan(100);
+    expect(n.stats.mean).toBeGreaterThan(100);
     for (let i = 0; i < before.length; i++) expect(after[i]).toBeCloseTo(before[i]!, 2);
   });
   it("floors the return sd for a near-constant batch", () => {
     const ppo = make({ returnNorm: true });
     ppo.learn(base.map((r) => ({ ...r, ret: r.ret.map(() => 3) })));
     ppo.learn(scaled);
-    const n = ppo as unknown as Norm;
-    expect(n.rn.variance).toBeGreaterThan(1);
-    for (const w of [...n.criticN, ...criticAt(ppo, base)]) expect(Number.isFinite(w)).toBe(true);
+    const n = ppo.critic as unknown as Norm;
+    expect(n.stats.variance).toBeGreaterThan(1);
+    for (const w of [...n.normed, ...criticAt(ppo, base)]) expect(Number.isFinite(w)).toBe(true);
     expect(Math.max(...criticAt(ppo, base).map(Math.abs))).toBeLessThan(1e5);
   });
   it("resumes bit-exactly after save and load", () => {

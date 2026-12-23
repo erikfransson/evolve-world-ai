@@ -1,11 +1,12 @@
 // Fine-tunes one creature in an RL environment (#27) with evolution strategies, on worker threads.
-// Usage: node src/rlTrain.ts --env nibble [--from pool:39 | random:1 | file:creature.json] [--iters 60] [--pairs 16] [--sigma 0.08]
+// Usage: node src/rlTrain.ts --env nibble [--from pool:39 | random:1 | founder:ID | design:ID | file:PATH] [--iters 60] [--pairs 16] [--sigma 0.08]
 //        [--lr 0.02] [--episodes 2] [--eval 16] [--every 10] [--vary 0] [--threads N] [--seed 1] [--out learner.json] [--pool public/pool.json] [--library public/rl/library.json] [--save]
 //        [--mix nibble,far-food,...] [--selfplay [--crowd 5,50] [--lineage 0] [--foodw 3] [--poisonw 0]] [--budget SECONDS] [--chunk SECONDS] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--poison W]
 // --poison W sets the cost per poison bite on every env; unset, envs without their own poison cost get 1 (the Arena ES default). Not with --selfplay.
 // --mix rotates through the envs, one per iteration (all candidates on it). --selfplay (S1) trains on a new procedurally drawn crowded world every
 // episode, the learner's genome playing half the bodies and the league (current weights, recent bests) the rest; the env is then ignored.
-// --from founder:ID starts from a Live founder of public/live-founders.json, design:ID from a fixed design of sim/rl/designPanel.ts. --budget stops after that many wall seconds (after iters at the latest).
+// --from is read by learnerSpec.ts, the same for all RL commands: founder:ID or NAME is a Live founder of public/live-founders.json, design:ID (or its start, as p3) a fixed design of
+// sim/rl/designPanel.ts, file:PATH a creature file (Arena "Save") or a {plan, genome} file. --budget stops after that many wall seconds (after iters at the latest).
 // --state FILE resumes from FILE when it exists and saves the training state there at the end (weights, Adam, rngs), so --iters is the target total;
 // --ckpt 300,900 --ckpt-dir DIR writes DIR/<n>.json (a learner file for rlTransfer) the first iteration the run's cumulative process CPU seconds divided by the threads
 // (training steps only, all threads) reach n; the run stops after the last one. --chunk SECONDS stops this invocation after that many wall seconds of steps.
@@ -16,17 +17,15 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fail, finiteNumber, DEFAULT_LIBRARY, libraryHash, libraryResumeWarning, loadFounders, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, randomSeed, withFileLock, strictArgs } from "./cliArgs.ts";
-import { poolLearner, randomLearner, varied } from "./sim/rl/env.ts";
-import type { EnvSpec, Learner } from "./sim/rl/env.ts";
+import { fail, finiteNumber, DEFAULT_LIBRARY, libraryHash, libraryResumeWarning, loadFounders, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, withFileLock, strictArgs } from "./cliArgs.ts";
+import { varied } from "./sim/rl/env.ts";
+import type { EnvSpec } from "./sim/rl/env.ts";
 import { DEFAULT_POISON_COST, envById } from "./sim/rl/envs.ts";
-import { KINDS, fileLearner, parseCreatureFile } from "./sim/rl/creatureFile.ts";
 import { assertSameSettings } from "./sim/rl/resume.ts";
 import { Trainer, heldSeeds } from "./sim/rl/trainer.ts";
+import { resolveLearner } from "./learnerSpec.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
 import { PROC_DEFAULTS, procEnv } from "./sim/rl/procEnv.ts";
-import { parseFounders } from "./live/founders.ts";
-import { DESIGN_PANEL, designLearner } from "./sim/rl/designPanel.ts";
 import { serialiseLearner, withFounders } from "./sim/rl/library.ts";
 import { createNodeRlPool, parseThreads } from "./worker/nodePool.ts";
 
@@ -85,32 +84,7 @@ const library = values.save && values.library !== undefined && !existsSync(value
 prepareOut(values.out);
 prepareOut(values.state);
 
-const [kind, arg] = values.from!.split(/:(.*)/);
-let learner: Learner;
-if (kind === "pool" && pool) learner = poolLearner(env, pool[Number(arg)]!);
-else if (kind === "design" && DESIGN_PANEL.some((x) => x.id === arg)) learner = designLearner(DESIGN_PANEL.find((x) => x.id === arg)!);
-else if (kind === "founder") {
-  const f = parseFounders(JSON.parse(readFileSync(resolve("public/live-founders.json"), "utf8"))).find((x) => x.id === arg);
-  if (!f) {
-    console.error(`error: no founder "${arg}"`);
-    process.exit(1);
-  }
-  learner = { plan: f.plan, genome: f.genome };
-}
-else if (kind === "random") learner = randomLearner(env, randomSeed(arg));
-else if (kind === "file") {
-  // A creature file (Arena "Save"), checked like any outside data.
-  const file = parseCreatureFile(readFileSync(arg!, "utf8"));
-  if (typeof file === "string" || KINDS[file.kind].world !== env.world || KINDS[file.kind].role !== env.role) {
-    console.error(`error: ${arg}: ${typeof file === "string" ? file : `a ${file.kind} cannot train in ${env.id}`}`);
-    process.exit(1);
-  }
-  learner = fileLearner(file);
-}
-else {
-  console.error(`error: --from must be pool:N, random:SEED or file:PATH`);
-  process.exit(1);
-}
+const { learner } = resolveLearner(values.from!, { slot: env, pool });
 
 const poisonGiven = values.poison !== undefined;
 const poisonCost = poisonGiven ? finiteNumber("poison", values.poison) : DEFAULT_POISON_COST;

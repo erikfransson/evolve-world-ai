@@ -8,18 +8,19 @@
 
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
+import { pathToFileURL } from "node:url";
+import { DEFAULT_FOUNDERS, fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import { AGGR_DEFAULTS, FULL, LOW, runProbe } from "./sim/rl/aggrProbe.ts";
 import type { AggrRow, AggrSetup } from "./sim/rl/aggrProbe.ts";
 import { TRANSFER_BASE, batteryEnvs, mean, pairedDifference, tInterval } from "./sim/rl/transfer.ts";
 import type { Ci, GenomeResult } from "./sim/rl/transfer.ts";
 import { crossedBootstrap } from "./sim/rl/proofStats.ts";
 import { VALIDATION_SEED_BASE, validationEnvs } from "./sim/rl/validationEnvs.ts";
-import { baselineOf, foundersEnvs, loadLearners, pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "./t11Bench.ts";
-import type { Named } from "./t11Bench.ts";
+import { foundersEnvs } from "./sim/rl/heldScore.ts";
+import { baselineOf, loadLearners } from "./learnerSpec.ts";
+import type { Named } from "./learnerSpec.ts";
+import { pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "./rlScore.ts";
 
-const DEFAULT_FOUNDERS = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
 export const PARTS = ["founders", "validation", "transfer", "aggr"] as const;
 export type Part = (typeof PARTS)[number];
 const MOVERS = ["Grazer", "Gentle Grazer", "Pathfinder"]; // as aggrBench --moving
@@ -133,7 +134,7 @@ export async function runPanel(a: PanelArgs, log: (s: string) => void = console.
   }
   if (has("validation")) {
     const envs = validationEnvs();
-    const r = await timed("validation", () => scoreEnvs(learners, envs, a.seeds, a.threads, pool, library, 0, VALIDATION_SEED_BASE));
+    const r = await timed("validation", () => scoreEnvs(learners, envs, a.seeds, a.threads, pool, library, VALIDATION_SEED_BASE));
     out.forEach((o, k) => {
       const g = r[k + off]!, b = base ? r[0]! : null;
       put(o.measures, "validation all survival", transferScores(g, envs).all!.survival, b ? transferScores(b, envs).all!.survival : undefined, b ? pairedTransfer(g, b, envs).all!.survival : undefined);
@@ -141,7 +142,7 @@ export async function runPanel(a: PanelArgs, log: (s: string) => void = console.
   }
   if (has("transfer")) {
     const envs = batteryEnvs();
-    const r = await timed("transfer", () => scoreEnvs(learners, envs, a.seeds, a.threads, pool, library, 0, TRANSFER_BASE));
+    const r = await timed("transfer", () => scoreEnvs(learners, envs, a.seeds, a.threads, pool, library));
     out.forEach((o, k) => {
       const g = r[k + off]!, b = base ? r[0]! : null, t = transferScores(g, envs).all!, tb = b ? transferScores(b, envs).all! : null, p = b ? pairedTransfer(g, b, envs).all! : null;
       put(o.measures, "transfer all survival", t.survival, tb?.survival, p?.survival);

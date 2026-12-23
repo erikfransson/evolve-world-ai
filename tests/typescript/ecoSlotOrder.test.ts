@@ -8,12 +8,14 @@ import type { BodyPlan } from "../../src/typescript/src/sim/sensors.ts";
 
 const PLAN: BodyPlan = { rayCount: 5, raySpread: 2, rayLength: 90, hiddenLayers: [7], memoryShort: 2, memoryLong: 1 };
 
-// The member table is private; the batch order and finishTick rely on bySlot matching the member list, and the hot loops on every column matching it too.
+// The member table is private; the batch order and finishTick rely on the visit order matching the member list, and the hot loops on every column matching it too.
 function check(eco: Ecosystem): void {
-  const { bySlot, states, kinds, birthEnergies, byId } = (eco as unknown as { table: { bySlot: Ecosystem["members"]; states: unknown[]; kinds: Int32Array; birthEnergies: Float64Array; byId: Map<number, unknown> } }).table;
-  const sorted = [...eco.members].sort((a, b) => a.creature.slot - b.creature.slot);
-  expect(bySlot.length).toBe(sorted.length);
-  expect(bySlot.every((m, i) => m === sorted[i])).toBe(true);
+  const { visit, visitSelves, states, kinds, birthEnergies, byId } = (eco as unknown as { table: { visit: Ecosystem["members"]; visitSelves: Int32Array; states: unknown[]; kinds: Int32Array; birthEnergies: Float64Array; byId: Map<number, unknown> } }).table;
+  const visited = eco.members.some((m) => m.creature.resident) ? Array.from({ length: eco.members.length }, (_, k) => eco.members[visitSelves[k]!]!) : visit;
+  const key = (m: Ecosystem["members"][number]): number => (m.creature.resident ? m.creature.resident.ptr : m.creature.slot); // visit order: row address for resident bodies
+  const sorted = [...eco.members].sort((a, b) => key(a) - key(b));
+  expect(visited.length).toBe(sorted.length);
+  expect(visited.every((m, i) => m === sorted[i])).toBe(true);
   expect(eco.members.every((m, i) => m.index === i)).toBe(true);
   expect(states.length).toBe(eco.members.length);
   expect(byId.size).toBe(eco.members.length);
@@ -26,7 +28,7 @@ function check(eco: Ecosystem): void {
 }
 
 describe("members in slot order", () => {
-  it("bySlot and index stay consistent through births, deaths, inserts, restore and two species", () => {
+  it("the visit order and index stay consistent through births, deaths, inserts, restore and two species", () => {
     const d = structuredClone(DEFAULT_ECO_CONFIG);
     const base: EcoConfig = {
       ...d, seed: 5, world: { ...d.world, width: 900, height: 900 }, creature: { ...d.creature, startEnergy: 60 },

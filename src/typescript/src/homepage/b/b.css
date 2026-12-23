@@ -1,0 +1,167 @@
+/* Design B, the field guide. Every rule goes inside .home-b and keyframe names start with home-b-, so the designs do not touch each other. */
+.home-b {
+  --paper: #0a100f; /* night edition */
+  --ink: #e8ede4;
+  --ink-soft: #a3b1a8;
+  --rule: rgba(232, 237, 228, 0.2);
+  --spot-l: 0.84; /* a specimen's colour is oklch(--spot-l --spot-c --spot-h), read by plate.ts too */
+  --spot-c: 0.14;
+  --tint: 5%;
+  --serif: Newsreader, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --edge: clamp(1.25rem, 4.4vw, 6rem);
+  --line: 56%; /* the cover's line, as in coverSetting (index.ts) */
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.55;
+
+  main { max-width: 120rem; margin: 0 auto; }
+  [hidden] { display: none !important; }
+  figure, p, ol, dl, dd { margin: 0; padding: 0; }
+  ol { list-style: none; }
+  canvas { display: block; width: 100%; }
+  h1, h2, h3 { font-family: var(--serif); font-weight: 400; font-optical-sizing: auto; letter-spacing: -0.02em; line-height: 1; text-wrap: balance; }
+  h2 { font-size: clamp(2.6rem, 5vw, 4.75rem); }
+  a { color: inherit; text-decoration: none; }
+  a:focus-visible, .plate:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+  .plate:focus-visible { outline-offset: -3px; }
+  figcaption { color: var(--ink-soft); font-size: 0.8125rem; line-height: 1.5; max-width: 44rem; }
+  figcaption b { margin-right: 0.35em; color: var(--ink); font-weight: 600; }
+  .no { color: var(--ink-soft); font-family: var(--serif); font-size: 1.125rem; font-style: italic; }
+  .arrow { display: inline-block; transition: transform 0.2s; }
+  a:hover > .arrow { transform: translateX(0.25rem); }
+  .button { display: inline-flex; gap: 0.6rem; padding: 0.8rem 1.25rem; background: var(--ink); color: var(--paper); font-weight: 600; border-radius: 2px; transition: background 0.15s; }
+  .button:hover { background: color-mix(in srgb, var(--ink) 84%, var(--paper)); }
+  .go { padding: 0.3rem 0; font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.3em; text-decoration-color: var(--rule); }
+  .go:hover { text-decoration-color: currentColor; }
+  .census { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .census::before { content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.55rem; background: var(--live); border-radius: 50%; }
+
+  /* cover: the title stands on the line the creature sits on */
+  .cover { position: relative; height: clamp(41rem, 100svh, 66rem); }
+  .front { position: absolute; inset: 0; }
+  .front canvas { height: 100%; }
+  .front figcaption { position: absolute; left: 46%; right: var(--edge); bottom: 0.75rem; max-width: 38rem; }
+  h1 { position: absolute; left: calc(var(--edge) - 0.04em); bottom: calc(100% - var(--line)); margin-bottom: -0.17em; font-size: min(12.5vw, 26svh, 19rem); line-height: 0.78; letter-spacing: -0.045em; }
+  h1 span { display: block; margin-left: 0.05em; } /* the W's serif hangs out further than the E's */
+  .intro { position: absolute; left: var(--edge); top: calc(var(--line) + 2rem); width: min(27rem, 34vw); }
+  .lede { font-size: 1.0625rem; }
+  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.5rem; margin: 1.4rem 0 0.9rem; }
+
+  .contents { margin: 4.5rem var(--edge) 0; }
+  .contents li { border-top: 1px solid var(--rule); }
+  .contents li:last-child { border-bottom: 1px solid var(--rule); }
+  .contents a { display: grid; grid-template-columns: 5rem minmax(0, 1fr) minmax(0, 1fr) auto; align-items: baseline; padding: 1.1rem 0; transition: padding 0.25s; }
+  .contents a:hover { padding-left: 0.75rem; }
+  .contents .name { font-family: var(--serif); font-size: clamp(1.9rem, 3.4vw, 3rem); letter-spacing: -0.02em; line-height: 1.05; }
+  .contents .line { color: var(--ink-soft); }
+
+  /* chapter I: the map as a fold-out */
+  .live { margin: 7.5rem var(--edge) 0; }
+  .map { position: relative; padding: 7px; border: 1px solid var(--ink); }
+  .map canvas { aspect-ratio: 8 / 5; }
+  .map::after { content: ""; position: absolute; inset: 7px; pointer-events: none; background: linear-gradient(90deg, transparent calc(33.33% - 1px), rgba(255, 255, 255, 0.16) 33.33%, transparent calc(33.33% + 1px), transparent calc(66.66% - 1px), rgba(255, 255, 255, 0.16) 66.66%, transparent calc(66.66% + 1px)); }
+  .map a { position: absolute; z-index: 1; padding: 0.4rem; color: #fff; font-family: var(--serif); font-size: clamp(0.85rem, 1.9vw, 1.75rem); font-style: italic; line-height: 1; white-space: nowrap; text-shadow: 0 0 3px #06110f, 0 0 10px #06110f, 0 0 18px #06110f; transform: translate(-50%, -50%); }
+  .map a[href]:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+  .map a:focus-visible { outline-color: #fff; }
+  .foldout figcaption { margin-top: 0.8rem; }
+  .live .words { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 1.5rem; align-items: start; margin-top: 3.5rem; }
+  .live .no { grid-column: 1 / 7; }
+  .live h2 { grid-column: 1 / 7; grid-row: 2 / 5; font-size: clamp(3rem, 7.6vw, 7.5rem); line-height: 0.92; }
+  .live .words > p:not(.no) { grid-column: 8 / 13; }
+  .live .words > p:not(.no, .census) { font-size: 1.125rem; }
+  .live .census { margin-top: 0.9rem; }
+  .live .button { grid-column: 8 / 13; justify-self: start; margin-top: 1.5rem; }
+
+  .key { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 2rem 1.5rem; margin: 8rem var(--edge) 0; padding-top: 1.5rem; border-top: 1px solid var(--ink); }
+  .key h2 { grid-column: 1 / 5; font-size: clamp(2rem, 3vw, 2.75rem); }
+  .key dl { grid-column: 5 / 13; }
+  .key dl div { display: grid; grid-template-columns: 1fr 3fr; padding: 0 0 1.4rem; }
+  .key dl div + div { padding-top: 1.4rem; border-top: 1px solid var(--rule); }
+  .key dt { font-family: var(--serif); font-size: 1.6rem; font-style: italic; line-height: 1.1; }
+  .key dd { max-width: 40rem; }
+
+  /* the plates */
+  .founders { margin: 6.5rem var(--edge) 0; }
+  .founders header { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1.2rem 1.5rem; align-items: end; margin-bottom: 2.5rem; }
+  .founders h2 { grid-column: 1 / 7; font-size: clamp(3rem, 7.6vw, 7.5rem); line-height: 0.92; }
+  .founders header p { grid-column: 8 / 13; }
+  .plates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--rule); }
+  .plate { --spot: oklch(var(--spot-l) var(--spot-c) var(--spot-h)); min-width: 0; padding: 1rem 1.5rem 2.25rem; border-bottom: 1px solid var(--rule); background: linear-gradient(color-mix(in oklab, var(--spot) var(--tint), var(--paper)), var(--paper) 80%); scroll-margin-top: calc(var(--home-bar) + 0.5rem); }
+  .plate:not(:nth-child(3n + 1)) { border-left: 1px solid var(--rule); }
+  .plate canvas { aspect-ratio: 5 / 6; margin: 0.6rem 0 1.1rem; }
+  .tag { display: flex; justify-content: space-between; color: var(--ink-soft); font-size: 0.8125rem; }
+  .tag b { color: var(--ink); font-weight: 600; }
+  .plate h3 { font-size: clamp(2rem, 2.9vw, 2.9rem); }
+  .blurb { min-height: 3.1em; margin-top: 0.5rem; color: var(--ink-soft); font-family: var(--serif); font-size: 1.125rem; font-style: italic; line-height: 1.35; }
+  .facts { margin-top: 1.1rem; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+  .facts div { display: flex; justify-content: space-between; padding: 0.35rem 0; border-top: 1px solid var(--rule); }
+  .facts dt { color: var(--ink-soft); }
+
+  /* chapters II to IV */
+  .worlds { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 7rem 1.5rem; margin: 8rem var(--edge) 0; }
+  .chapter canvas { width: calc(100% + 52px); margin: -14px -26px; aspect-ratio: 8 / 5; clip-path: inset(14px 26px); } /* cuts off the frame the scenes draw around their world */
+  .chapter figcaption { margin-top: 0.7rem; }
+  .chapter figure { min-width: 0; overflow-x: clip; }
+  .chapter h2 { margin: 0.4rem 0 1rem; }
+  .chapter .words { max-width: 30rem; }
+  .chapter .go { display: inline-block; margin-top: 1rem; }
+  .chapter.ecosystem { grid-column: 1 / 13; display: grid; grid-template-columns: subgrid; align-items: end; }
+  .chapter.ecosystem figure { grid-column: 5 / 13; }
+  .chapter.ecosystem .words { grid-column: 1 / 5; grid-row: 1; padding-right: 1rem; }
+  .chapter.trials { grid-column: 1 / 6; margin-top: 6rem; }
+  .chapter.arena { grid-column: 7 / 13; }
+  .chapter:not(.ecosystem) .words { margin-top: 1.75rem; }
+
+  footer { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1rem 1.5rem; margin: 8rem var(--edge) 0; padding: 1.5rem 0 3.5rem; border-top: 1px solid var(--ink); font-size: 0.875rem; }
+  footer p { grid-column: 5 / 10; color: var(--ink-soft); }
+  footer .name { grid-column: 1 / 5; color: var(--ink); font-family: var(--serif); font-size: 1.75rem; line-height: 1; letter-spacing: -0.02em; }
+  footer p:last-child { grid-column: 10 / 13; display: grid; justify-items: start; gap: 0.4rem; }
+  footer a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 0.3em; }
+  footer a:hover { text-decoration-color: currentColor; }
+
+  @media (max-width: 899px) { /* the figure leaves the background and gets its own box, as in coverSetting */
+    .cover { display: flex; flex-direction: column; height: auto; padding-top: calc(var(--home-bar) + 1.4rem); }
+    h1, .intro, .front, .front figcaption { position: static; }
+    h1 { order: -2; margin: 0 calc(var(--edge) - 0.04em); font-size: min(27vw, 11rem); line-height: 0.8; }
+    h1 span { margin-top: 0.02em; }
+    .intro { order: -1; width: auto; max-width: 36rem; margin: 0.6rem var(--edge) 1.25rem; }
+    .lede { font-size: 1rem; line-height: 1.5; }
+    .acts { gap: 0.5rem 1.1rem; margin: 1rem 0 0.5rem; }
+    .acts .button { padding: 0.75rem 1rem; }
+    .acts a { font-size: 0.9375rem; }
+    .front canvas { height: auto; aspect-ratio: 1 / 1.02; }
+    .front figcaption { margin: 0.75rem var(--edge) 0; }
+    .contents { margin-top: 3rem; }
+    .contents a { grid-template-columns: 2.6rem minmax(0, 1fr) auto; padding: 0.9rem 0; }
+    .contents .line { grid-column: 2; grid-row: 2; font-size: 0.9375rem; }
+    .live { margin: 5rem 0 0; }
+    .map { padding: 0; border-width: 1px 0; }
+    .map::after { inset: 0; }
+    .foldout figcaption { margin: 0.7rem var(--edge) 0; }
+    .live .words { display: block; margin: 2.25rem var(--edge) 0; }
+    .live h2 { margin: 0.2rem 0 1rem; }
+    .key, .founders, .worlds, footer { margin-top: 5rem; }
+    .key, .founders header, footer { display: block; }
+    .key dl { margin-top: 1.5rem; }
+    .key dl div { display: block; }
+    .key dt { margin-bottom: 0.4rem; }
+    .founders { margin-right: 0; margin-left: 0; }
+    .founders header { margin: 0 var(--edge) 1.75rem; }
+    .founders header p { margin-top: 1rem; max-width: 36rem; }
+    .plates { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; border-bottom: 1px solid var(--rule); scrollbar-width: none; }
+    .plate { flex: 0 0 min(84vw, 24rem); padding: 0.9rem 1.1rem 1.5rem; border-bottom: 0; scroll-snap-align: center; }
+    .plate:not(:first-child) { border-left: 1px solid var(--rule); }
+    .worlds { display: block; }
+    .worlds .chapter { display: block; margin: 0 0 4.5rem; }
+    .chapter .words, .worlds .chapter .words { margin-top: 1.4rem; }
+    footer p { margin-top: 1rem; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .cover h1, .cover .intro { animation: home-b-in 0.7s ease-out both; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+}
+@keyframes home-b-in { from { opacity: 0; } }

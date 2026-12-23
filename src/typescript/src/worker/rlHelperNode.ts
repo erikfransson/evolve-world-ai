@@ -6,6 +6,5 @@ import "../sim/rl/procEnv.ts"; // registers self-play episodes in this thread
 
 const help = rlHelper();
 parentPort!.on("message", (job: RlJob) => {
-  const done = help(job);
-  if (done) parentPort!.postMessage(done, rlTransferList(done));
+  for (const done of help(job)) parentPort!.postMessage(done, rlTransferList(done));
 });

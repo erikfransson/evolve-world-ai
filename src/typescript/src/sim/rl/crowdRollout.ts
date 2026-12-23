@@ -5,8 +5,9 @@ import type { CastMember, EcoCreature, ItemSpot } from "../ecosystem.ts";
 import { createRng } from "../rng.ts";
 import { SenseKernels } from "../wasm/senseKernels.ts";
 import { MlpForward } from "./mlpBatch.ts";
-import { Mlp, checkActions, computeGae } from "./ppo.ts";
-import type { Rollout } from "./ppo.ts";
+import { Mlp } from "./mlp.ts";
+import { LOG_2PI, checkActions, computeGae, criticValues } from "./rollout.ts";
+import type { Rollout } from "./rollout.ts";
 
 // Parameter-shared PPO rollout (T11 WP1): one crowd world where every body of a learning group plays the stochastic policy of its group's
 // shared weights and keeps its own samples, rewards and GAE, while frozen groups play their genomes as the engine runs them. Every body's
@@ -31,7 +32,7 @@ export interface CrowdWorld {
 // The weights one learning group plays (as Ppo holds them); one policy may serve several groups.
 export interface CrowdPolicy {
   theta: Float32Array;
-  critic: Float32Array;
+  critic: Float32Array | null; // null: still training, handed to startCrowd's finish
   logStd: Float64Array; // one per action: turn and thrust, or every output (PpoOptions.memoryActions, the sampled memory targets go to the engine)
   criticHidden: number;
 }
@@ -62,6 +63,11 @@ export interface CrowdTask {
   reward?: SurvivalReward; // SURVIVAL_REWARD when left out
   everyTick?: boolean; // as PpoOptions.everyTick: the brain acts every tick on fresh input and only the sampled noise is held (as frozen bodies, t11Bench and Live act)
   bootstrap?: boolean; // a body alive at the time cap ends on V(s_T) instead of 0 (true by default; only a death is terminal)
+}
+
+export interface CrowdJob {
+  world: CrowdWorld;
+  task: CrowdTask;
 }
 
 // gamma 0.9997 per tick: a 110 s horizon, long enough to see starvation. At repeat 3, lambda 0.995 per decision halves after about 138 decisions (13.8 s),
@@ -96,7 +102,6 @@ export interface CrowdResult {
   full: boolean; // played to the time cap (else every learning body died first)
 }
 
-const LOG_2PI = Math.log(2 * Math.PI);
 
 // One kernel set per thread, reused by successive worlds (the Ecosystem resets it).
 let spareKernels: SenseKernels | null = null;
@@ -121,6 +126,11 @@ interface Body {
 
 // Plays one world and returns every learning body's samples with GAE advantages (not normalised) and every body's outcome.
 export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
+  return startCrowd(world, task)(null);
+}
+
+// The same in two parts, as the play does not need the critics: plays the world and returns the finish that takes the values. late stands in for every policy's null critic.
+export function startCrowd(world: CrowdWorld, task: CrowdTask): (late: Float32Array | null) => CrowdResult {
   const { config, groups } = world;
   const w = task.reward ?? SURVIVAL_REWARD;
   const repeat = task.repeat;
@@ -159,11 +169,9 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       bodies.push({ id, group: g, policy: grp.policy, obs: new Float32Array(cap * stride), z: new Float64Array(cap * A), logp: new Float64Array(cap), rewards: new Float64Array(cap), held: new Float64Array(A), m: null, n: 0, bites: 0, eaten: 0, killed: 0, energy: 0, alive: true });
     }
   }
-  const critics = task.policies.map((p, i) => (strides[i] ? new Mlp([strides[i]!, p.criticHidden, 1]) : null));
-  // The kernel twins of nets and critics (null: the JS forward): a tick's inputs of one policy go through it in one run, a body's samples' values at the end.
+  // The kernel twins of the nets (null: the JS forward): a tick's inputs of one policy go through it in one run.
   const perPolicy = task.policies.map((_, i) => bodies.filter((b) => b.policy === i).length);
   const fwds = nets.map((net, i) => (net ? MlpForward.create(net.sizes, actions[i]!, task.policies[i]!.theta, perPolicy[i]!) : null));
-  const criticFwds = critics.map((net, i) => (net && fwds[i] ? MlpForward.create(net.sizes, 1, task.policies[i]!.critic, cap) : null));
   const rows = new Int32Array(bodies.length); // body k's row in its policy's run on this tick
   const stds = task.policies.map((p) => Float64Array.from(p.logStd, Math.exp));
   const rng = createRng(task.noiseSeed);
@@ -319,8 +327,7 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
   for (const b of bodies) if (b.alive && w.endEnergy !== 0) b.rewards[b.n - 1]! += w.endEnergy * Math.min(1, outcomes[b.id]!.energy / w.endEnergyScale);
 
   // A survivor is cut by the time cap, not dead: its last sample bootstraps on the critic at the final state (time left 0).
-  const boots = new Float64Array(total);
-  const vEnds = new Float64Array(total);
+  const lastInput: (Float32Array | undefined)[] = new Array(total);
   if (full && bodies.some((b) => b.alive)) {
     eco.prepareTick();
     eco.sensePhase();
@@ -330,48 +337,32 @@ export function playCrowd(world: CrowdWorld, task: CrowdTask): CrowdResult {
       const last = new Float32Array(stride);
       readInput(b, last, 0);
       last[stride - 1] = 0;
-      vEnds[b.id] = critics[b.policy]!.forward(task.policies[b.policy]!.critic, last)[0]!;
-      if (task.bootstrap !== false) boots[b.id] = vEnds[b.id]!;
+      lastInput[b.id] = last;
     }
   }
   if (kernels) spareKernels = kernels;
 
-  const g = task.gamma ** repeat;
-  const rollouts: BodyRollout[][] = task.policies.map(() => []);
-  for (const b of bodies) {
-    const { n } = b;
-    const stride = strides[b.policy]!;
-    const criticNet = critics[b.policy]!;
-    const critic = task.policies[b.policy]!.critic;
-    const values = new Float64Array(n);
-    const cf = criticFwds[b.policy];
-    if (cf) {
-      for (let k = 0; k < n; k++) cf.add(b.obs, k * stride);
-      cf.run();
-      for (let k = 0; k < n; k++) values[k] = cf.out[k]!;
-    } else for (let k = 0; k < n; k++) values[k] = criticNet.forward(critic, b.obs, k * stride)[0]!;
-    const { adv, ret } = computeGae(b.rewards, values, n, g, task.lambda, boots[b.id]!);
-    let sum = 0;
-    for (let k = 0; k < n; k++) sum += b.rewards[k]!;
-    rollouts[b.policy]!.push({ id: b.id, group: b.group, obs: b.obs.slice(0, n * stride), z: b.z.slice(0, n * b.held.length), logp: b.logp.slice(0, n), adv, ret, reward: sum, rewards: b.rewards.slice(0, n), boot: boots[b.id]!, vEnd: vEnds[b.id]! });
-  }
-  for (const f of [...fwds, ...criticFwds]) f?.release();
-  return { rollouts, outcomes, ticks: played, full };
-}
+  for (const f of fwds) f?.release();
 
-// The share of (a body, b body) pairs, a body of group a and one of group b in this world, where the a body outlived the b body (ties,
-// both alive at the stop included, count half), and the pair count; the payoff the league keeps. Same group: distinct pairs.
-export function outlivedShare(outcomes: readonly BodyOutcome[], a: number, b: number): { share: number; pairs: number } {
-  let won = 0;
-  let pairs = 0;
-  for (const x of outcomes) {
-    if (x.group !== a) continue;
-    for (const y of outcomes) {
-      if (y.group !== b || y.id === x.id) continue;
-      pairs++;
-      if (x.life > y.life) won++;
-      else if (x.life === y.life) won += 0.5;
+  const g = task.gamma ** repeat;
+  return (late) => {
+    const rollouts: BodyRollout[][] = task.policies.map(() => []);
+    for (const b of bodies) {
+      const { n } = b;
+      const stride = strides[b.policy]!;
+      const policy = task.policies[b.policy]!;
+      const critic = policy.critic ?? late;
+      if (!critic) throw new Error("the crowd world has no critic");
+      const sizes = [stride, policy.criticHidden, 1];
+      const values = criticValues(sizes, critic, b.obs, n);
+      const last = lastInput[b.id];
+      const vEnd = last ? criticValues(sizes, critic, last, 1)[0]! : 0;
+      const boot = task.bootstrap !== false ? vEnd : 0;
+      const { adv, ret } = computeGae(b.rewards, values, n, g, task.lambda, boot);
+      let sum = 0;
+      for (let k = 0; k < n; k++) sum += b.rewards[k]!;
+      rollouts[b.policy]!.push({ id: b.id, group: b.group, obs: b.obs.slice(0, n * stride), z: b.z.slice(0, n * b.held.length), logp: b.logp.slice(0, n), adv, ret, reward: sum, rewards: b.rewards.slice(0, n), boot, vEnd });
     }
-  }
-  return { share: pairs ? won / pairs : NaN, pairs };
+    return { rollouts, outcomes, ticks: played, full };
+  };
 }

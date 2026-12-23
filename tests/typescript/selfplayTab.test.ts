@@ -171,7 +171,9 @@ describe("Self-play tab", () => {
     reply({ type: "error", message: "boom" });
     expect($("spNote").textContent).toBe("Training stopped: boom");
     expect($("spPhase").textContent).not.toBe("Training");
+    $("spReset").focus();
     click("spReset");
+    expect(document.activeElement).toBe($("spStart")); // Reset is not shown any more
     expect($("spNote").textContent).toBe("");
     expect($("spResults").hidden).toBe(true);
     expect($("spRoundNow").textContent).toBe("0");

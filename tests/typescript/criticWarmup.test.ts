@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { layerSizes } from "../../src/typescript/src/sim/brain.ts";
 import { layoutConfig, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import { envById } from "../../src/typescript/src/sim/rl/envs.ts";
-import { Ppo, playRollout } from "../../src/typescript/src/sim/rl/ppo.ts";
-import type { PpoOptions, Rollout } from "../../src/typescript/src/sim/rl/ppo.ts";
+import { Ppo } from "../../src/typescript/src/sim/rl/ppo.ts";
+import { playRollout } from "../../src/typescript/src/sim/rl/rollout.ts";
+import type { PpoOptions } from "../../src/typescript/src/sim/rl/ppo.ts";
+import type { Rollout } from "../../src/typescript/src/sim/rl/rollout.ts";
 import { runSelfPlay } from "../../src/typescript/src/selfPlay.ts";
 import type { RoundLog, SelfPlayOptions } from "../../src/typescript/src/selfPlay.ts";
 

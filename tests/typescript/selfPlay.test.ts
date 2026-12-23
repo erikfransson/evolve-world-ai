@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
-import type { CrowdJob, LeaguePool } from "../../src/typescript/src/worker/leaguePool.ts";
+import { createLeaguePool } from "../../src/typescript/src/worker/nodePool.ts";
+import type { CrowdJob } from "../../src/typescript/src/sim/rl/crowdRollout.ts";
 import { runSelfPlay, splitBodies } from "../../src/typescript/src/selfPlay.ts";
 import type { RoundLog, SelfPlayOptions } from "../../src/typescript/src/selfPlay.ts";
 
@@ -36,6 +36,10 @@ describe("selfPlay", () => {
     expect(Array.from(second.learner.genome)).toEqual(Array.from(whole.learner.genome));
     expect(second.league.members.map((m) => m.id)).toEqual(whole.league.members.map((m) => m.id));
     await expect(runSelfPlay({ ...tiny, state, worlds: 3 })).rejects.toThrow(/cannot resume/);
+    const saved = JSON.parse(readFileSync(state, "utf8"));
+    delete saved.settings.rules; // saved before full thrust cost 3 on Live
+    writeFileSync(state, JSON.stringify(saved));
+    await expect(runSelfPlay({ ...tiny, state })).rejects.toThrow(/rules: saved undefined/);
   }, 180_000);
 
   it("--single learns from exactly one body per world", async () => {
@@ -49,19 +53,17 @@ describe("selfPlay", () => {
     const jobs: CrowdJob[] = [];
     const ends: { ticks: number; full: boolean; alive: number; policyBodies: number }[] = [];
     const inner = createLeaguePool(1);
-    const pool: LeaguePool = {
-      play: async (js) => {
-        const rs = await inner.play(js);
-        js.forEach((j, i) => {
-          jobs.push(j);
-          const r = rs[i]!;
-          ends.push({ ticks: r.ticks, full: r.full, alive: r.outcomes.filter((o) => o.alive && j.world.groups[o.group]!.policy !== null).length, policyBodies: r.rollouts[0]!.length });
-        });
-        return rs;
-      },
-      close: () => {},
+    const play = inner.play.bind(inner);
+    inner.play = async (js) => {
+      const rs = await play(js);
+      js.forEach((j, i) => {
+        jobs.push(j);
+        const r = rs[i]!;
+        ends.push({ ticks: r.ticks, full: r.full, alive: r.outcomes.filter((o) => o.alive && j.world.groups[o.group]!.policy !== null).length, policyBodies: r.rollouts[0]!.length });
+      });
+      return rs;
     };
-    const one = await runSelfPlay({ ...tiny, rounds: 1, single: true }, pool);
+    const one = await runSelfPlay({ ...tiny, rounds: 1, single: true }, inner);
     jobs.forEach((j, i) => {
       const mains = j.world.groups.filter((g) => g.name === "main");
       expect(mains.length).toBeGreaterThan(0);
@@ -78,7 +80,9 @@ describe("selfPlay", () => {
     const first = async (seed: number): Promise<number[]> => {
       const seen: number[] = [];
       const inner = createLeaguePool(1);
-      await runSelfPlay({ ...tiny, seed, rounds: 1 }, { play: async (js) => { seen.push(...js.map((j) => j.world.cast[0]!.x)); return inner.play(js); }, close: () => {} });
+      const play = inner.play.bind(inner);
+      inner.play = (js) => { seen.push(...js.map((j) => j.world.cast[0]!.x)); return play(js); };
+      await runSelfPlay({ ...tiny, seed, rounds: 1 }, inner);
       inner.close();
       return seen;
     };

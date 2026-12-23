@@ -129,19 +129,26 @@ export function worldMix(regimes: Record<string, number>): { name: string; share
 
 // ---- what the held-out check says
 
-export const SETTLE_CHECKS = 8; // the last checks that must bring no gain beyond noise for "settled"
-export const SETTLE_SE = 1.5; // a gain below this many standard errors is noise
+export const SETTLE_CHECKS = 10; // checks (start included) before a run can count as settled
+export const SETTLE_GAIN = 0.05; // survival per 100 rounds: a gain worth training on for
+const SETTLE_Z = 1.645; // one-sided 95%
 const FALLBACK_SE = 0.04; // a check without a standard error (one seed): about 12 seeds per env
 export const PATCH_ENVS = ["bloom-race", "six-realms"]; // the founders envs whose food sits in a patch, far from most starts
 export const PATCH_GAP = 0.06; // how far the patch envs' mean survival lies under the others' for the sight hint
 
-// True when the last SETTLE_CHECKS checks (start included) lifted the best survival by no more than SETTLE_SE standard errors over all checks before them.
+// True when the last two thirds of the checks rule out a gain of SETTLE_GAIN per 100 rounds: the 95% upper bound of their fitted trend lies below it.
+// The noise of one check is the larger of the scatter about the fit and the check's own standard error, so a noisier check needs more of them.
 export function settled(v: Pick<SelfPlayView, "start" | "helds">): boolean {
-  const checks = [...(v.start ? [v.start] : []), ...v.helds.map((h) => h.score)];
-  if (checks.length < SETTLE_CHECKS + 2) return false; // needs a history to compare against
-  const recent = checks.slice(-SETTLE_CHECKS), before = checks.slice(0, -SETTLE_CHECKS);
-  const best = (xs: HeldScore[]): number => Math.max(...xs.map((x) => x.survival));
-  return best(recent) - best(before) <= SETTLE_SE * (recent[recent.length - 1]!.se ?? FALLBACK_SE);
+  const checks = [...(v.start ? [{ round: 0, score: v.start }] : []), ...v.helds];
+  if (checks.length < SETTLE_CHECKS) return false;
+  const recent = checks.slice(Math.floor(checks.length / 3)), n = recent.length;
+  const avg = (f: (c: (typeof recent)[number]) => number): number => recent.reduce((a, c) => a + f(c), 0) / n;
+  const x0 = avg((c) => c.round), y0 = avg((c) => c.score.survival);
+  const spread = avg((c) => (c.round - x0) ** 2);
+  const slope = avg((c) => (c.round - x0) * (c.score.survival - y0)) / spread;
+  const scatter = Math.sqrt((avg((c) => (c.score.survival - y0 - slope * (c.round - x0)) ** 2) * n) / (n - 2));
+  const noise = Math.max(scatter, avg((c) => c.score.se ?? FALLBACK_SE));
+  return 100 * (slope + (SETTLE_Z * noise) / Math.sqrt(n * spread)) < SETTLE_GAIN;
 }
 
 // Survival per founders env, in the envs' order (empty for a score without the per-env part).

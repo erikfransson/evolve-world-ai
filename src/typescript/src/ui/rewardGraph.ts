@@ -1,16 +1,8 @@
 import type { RlIteration } from "../worker/rlProtocol.ts";
 import { fitCanvas, graphFont } from "./canvas.ts";
-import { LABEL, OTHER } from "./palette.ts";
+import { themeColors } from "./themeColors.ts";
 
-export const TRAIN_COLOR = OTHER;
-export const BEST_COLOR = "#fbbf24";
-export const HELD_COLOR = "#3ddc97";
-const DOWN_COLOR = "#f87171";
-const GRID_COLOR = "rgba(143, 174, 159, 0.15)";
-const START_COLOR = "rgba(230, 244, 234, 0.55)";
-const PANEL_BG = "rgba(3, 12, 9, 0.35)";
 const DOT_LIMIT = 150; // more held-out points than this and dots would blur into a band
-const TRAIN_MUTED = "rgba(125, 211, 252, 0.6)";
 
 interface Point {
   iter: number;
@@ -138,6 +130,7 @@ function layout(cssW: number, cssH: number): { left: number; right: number; top:
 // gutter the bracket from the start to the latest check with the gain, plus the line names.
 export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlIteration[], start: number | null, cssW: number, cssH: number): void {
   ctx.clearRect(0, 0, cssW, cssH);
+  const c = themeColors();
   const pad = layout(cssW, cssH);
   const x0 = pad.left;
   const w = cssW - pad.left - pad.right;
@@ -185,10 +178,10 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
   const py = (v: number): number => pad.top + h - ((v - yt.lo) / (yt.hi - yt.lo)) * h;
   const maxPts = Math.max(2, Math.floor(w));
 
-  ctx.fillStyle = PANEL_BG;
+  ctx.fillStyle = c.plot;
   ctx.fillRect(x0, pad.top, w, h);
   ctx.lineWidth = 1;
-  ctx.strokeStyle = GRID_COLOR;
+  ctx.strokeStyle = c.grid;
   ctx.beginPath();
   for (const v of yt.ticks) {
     ctx.moveTo(x0, py(v));
@@ -200,7 +193,7 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
     ctx.lineTo(px(t), pad.top + h);
   }
   ctx.stroke();
-  ctx.fillStyle = LABEL;
+  ctx.fillStyle = c.label;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   for (const v of yt.ticks) ctx.fillText(tickLabel(v, yt.step), x0 - 6, py(v));
@@ -247,13 +240,13 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
     ctx.lineTo(px(heldDraw[0]!.iter), base);
     ctx.closePath();
     ctx.globalAlpha = 0.2;
-    ctx.fillStyle = HELD_COLOR;
+    ctx.fillStyle = c.best;
     ctx.fill();
     ctx.restore();
   }
   if (base !== null) {
     ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = START_COLOR;
+    ctx.strokeStyle = c.baseline;
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(x0, base);
@@ -263,23 +256,25 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
   }
   if (train.length > 0) {
     path(thin(trainTrend, maxPts));
-    ctx.strokeStyle = TRAIN_MUTED;
+    ctx.strokeStyle = c.trainSoft;
     ctx.lineWidth = 1.25;
     ctx.stroke();
   }
   if (held.length > 1) {
     if (useTrend) {
       path(thinMinMax(held, maxPts));
-      ctx.strokeStyle = "rgba(61, 220, 151, 0.22)";
+      ctx.globalAlpha = 0.22;
+      ctx.strokeStyle = c.best;
       ctx.lineWidth = 1;
       ctx.stroke();
+      ctx.globalAlpha = 1;
     }
     path(heldDraw);
-    ctx.strokeStyle = HELD_COLOR;
+    ctx.strokeStyle = c.best;
     ctx.lineWidth = 2.5;
     ctx.stroke();
     if (!useTrend && heldDraw.length <= DOT_LIMIT) {
-      ctx.fillStyle = HELD_COLOR;
+      ctx.fillStyle = c.best;
       ctx.beginPath();
       for (const p of heldDraw) {
         ctx.moveTo(px(p.iter) + 3, py(p.v));
@@ -290,8 +285,8 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
   }
   const now = held[held.length - 1];
   if (now && start !== null && held.length > 1) { // the latest raw check, ringed: the gain bracket ends on it
-    ctx.fillStyle = "#e6f4ea";
-    ctx.strokeStyle = HELD_COLOR;
+    ctx.fillStyle = c.text;
+    ctx.strokeStyle = c.best;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(px(now.iter) + 4, py(now.v));
@@ -303,7 +298,7 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
 
   // The start, named at the left just above its baseline.
   if (base !== null && start !== null) {
-    ctx.fillStyle = START_COLOR;
+    ctx.fillStyle = c.baseline;
     ctx.textAlign = "left";
     const near = heldDraw.filter((p) => px(p.iter) < x0 + 80);
     const lineAbove = near.reduce((a, p) => a + (p.v - start), 0) >= 0; // put the name on the side the line is not
@@ -328,11 +323,11 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
       ctx.fillText(text, tx, y);
     } });
   };
-  name(heldEnd, "on new worlds", HELD_COLOR, true);
-  name(trainEnd, "average try", TRAIN_MUTED, false);
+  name(heldEnd, "on new worlds", c.best, true);
+  name(trainEnd, "average try", c.train, false);
   if (now && start !== null && held.length > 1) {
     const d = now.v - start;
-    const color = d >= 0 ? HELD_COLOR : DOWN_COLOR;
+    const color = d >= 0 ? c.best : c.down;
     const yS = py(start);
     const yN = py(Math.min(yt.hi, Math.max(yt.lo, now.v)));
     ctx.strokeStyle = color;
@@ -350,7 +345,7 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
       ctx.font = `700 ${big}px ${font.split("px ")[1]}`;
       ctx.fillText(signed(d), tx, y - fontPx * 0.6);
       ctx.font = font;
-      ctx.fillStyle = LABEL;
+      ctx.fillStyle = c.label;
       ctx.fillText("since start", tx, y + big * 0.6);
     } });
   }
@@ -361,6 +356,7 @@ export function drawRewardGraph(ctx: CanvasRenderingContext2D, its: readonly RlI
 // A tiny trend line of the best tries for a KPI tile: no axes, its own scale, the latest value dotted.
 export function drawSpark(ctx: CanvasRenderingContext2D, its: readonly RlIteration[], cssW: number, cssH: number): void {
   ctx.clearRect(0, 0, cssW, cssH);
+  const c = themeColors();
   if (its.length < 2 || cssW < 8 || cssH < 6) return;
   const best = its.map((it) => ({ iter: it.iter, v: it.best }));
   const trend = thin(smooth(best, TRAIN_WINDOW), Math.max(2, Math.floor(cssW)));
@@ -378,13 +374,13 @@ export function drawSpark(ctx: CanvasRenderingContext2D, its: readonly RlIterati
   const x = (i: number): number => 3 + ((i - first) / span) * (cssW - 6);
   const y = (v: number): number => cssH - 3 - ((v - lo) / (hi - lo)) * (cssH - 6);
   ctx.lineJoin = "round";
-  ctx.strokeStyle = BEST_COLOR;
+  ctx.strokeStyle = c.gold;
   ctx.lineWidth = 1.25;
   ctx.beginPath();
   trend.forEach((p, k) => (k === 0 ? ctx.moveTo(x(p.iter), y(p.v)) : ctx.lineTo(x(p.iter), y(p.v))));
   ctx.stroke();
   const end = trend[trend.length - 1]!;
-  ctx.fillStyle = BEST_COLOR;
+  ctx.fillStyle = c.gold;
   ctx.beginPath();
   ctx.moveTo(x(end.iter) + 2, y(end.v));
   ctx.arc(x(end.iter), y(end.v), 2, 0, 2 * Math.PI);

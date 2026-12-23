@@ -163,10 +163,8 @@ describe("wheel", () => {
     expect(cam.cy).toBeGreaterThan(cy);
   });
 
-  // Red without it: following with the view centre offset (Live's panels) hopped the view on every wheel step.
-  it("zooms while following about the view centre, not the canvas centre", () => {
+  it("zooms while following about the followed creature, wherever the pointer is", () => {
     const { canvas, cam } = setup();
-    cam.setFocusOffset(200, 60, true);
     const t = { x: cam.cx, y: cam.cy }; // the followed creature, sitting at the view centre
     cam.follow(() => t);
     const before = cam.worldToScreen(t.x, t.y);

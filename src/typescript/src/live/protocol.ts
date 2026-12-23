@@ -142,6 +142,8 @@ export interface WireRecord {
   plan: { rayCount: number; raySpread: number; rayLength: number; hiddenLayers: number[]; memoryShort: number; memoryLong: number };
 }
 
+// A joiner's first stats is the last one the server broadcast, without `sample`, `lineageSample` and `records` (the history message carries the samples,
+// records come with a later stats), and it may not come before the next 1 Hz broadcast: after a reseed, load, reset, start, an idle spell or an admin rename or blank-name there is none yet.
 export interface Stats {
   t: "stats";
   tick: number;

@@ -8,24 +8,20 @@
 // --val also scores the generated validation family (sim/rl/validationEnvs.ts, --seeds per env, its own seed block) as the "validation" line.
 // --baseline scores that learner on the same seeds and worlds too and prints paired differences (learner minus baseline) per measure.
 
-import { existsSync, readFileSync, readdirSync, statSync, appendFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
-import type { EnvSpec, Learner, Library } from "./sim/rl/env.ts";
-import { checkLearner } from "./sim/rl/library.ts";
-import { METRICS, TRANSFER_BASE, batteryEnvs, mean, pairedDifference, summarise, tInterval, transferEpisode } from "./sim/rl/transfer.ts";
-import type { BatteryEnv, Ci, GenomeResult, Metric, PerSeed } from "./sim/rl/transfer.ts";
-import type { PoolEntry } from "./sim/seedPool.ts";
+import { pathToFileURL } from "node:url";
+import { DEFAULT_FOUNDERS, fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
+import { baselineOf, loadLearners } from "./learnerSpec.ts";
+import { pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "./rlScore.ts";
+import type { PairedScores, Scores, Transfer } from "./rlScore.ts";
+import type { Learner } from "./sim/rl/env.ts";
+import { createRng } from "./sim/rng.ts";
+import { TRANSFER_BASE, batteryEnvs, mean, tInterval } from "./sim/rl/transfer.ts";
+import type { Ci } from "./sim/rl/transfer.ts";
 import { FOUNDERS_TAG, foundersEnvs, foundersScores } from "./sim/rl/heldScore.ts";
 import { VALIDATION_SEED_BASE, validationEnvs } from "./sim/rl/validationEnvs.ts";
-export { FOUNDERS_TAG, foundersEnvs, foundersScores };
 
-export const MEASURES = ["survival", "foodPerMin", "poisonPerMin"] as const satisfies readonly Metric[];
-export type Measure = (typeof MEASURES)[number];
-export type Scores = Record<Measure, number>;
-export type Transfer = Record<string, Scores>; // scope -> measures; scopes all, bigger, small, long
 export interface LiveScores {
   worlds: number;
   copies: number;
@@ -36,7 +32,6 @@ export interface LiveScores {
   children: number;
   perWorld: { life: number; foodPerMin: number; poisonPerMin: number; children: number }[];
 }
-const DEFAULT_FOUNDERS = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
 
 export interface BenchArgs {
   learners: string[];
@@ -94,138 +89,6 @@ export function parseBenchArgs(argv: string[]): BenchArgs {
   };
 }
 
-export interface Named {
-  name: string;
-  source: string;
-  learner: Learner;
-}
-
-function asLearner(name: string, data: unknown): Learner {
-  const l = checkLearner(data, "ecosystem"); // a creature file has the same plan and genome fields
-  return typeof l === "string" ? fail(`${name}: ${l}`) : l;
-}
-
-// Learners of one spec: founder:NAME, a directory (every *.json but *.meta.json, numeric names in numeric order), or a file.
-export function loadLearners(spec: string, foundersFile: string): Named[] {
-  if (spec.startsWith("founder:")) {
-    const want = spec.slice(8);
-    const d = JSON.parse(readFileSync(foundersFile, "utf8")) as { founders?: { name?: string }[] };
-    const f = d.founders?.find((x) => x.name?.toLowerCase() === want.toLowerCase()) ?? fail(`no founder "${want}" in ${foundersFile}`);
-    return [{ name: spec, source: foundersFile, learner: asLearner(spec, f) }];
-  }
-  const path = resolve(spec);
-  if (!existsSync(path)) fail(`${spec} does not exist`);
-  if (statSync(path).isDirectory()) {
-    const files = readdirSync(path).filter((f) => f.endsWith(".json") && !f.endsWith(".meta.json"));
-    files.sort((a, b) => (parseInt(a, 10) - parseInt(b, 10)) || a.localeCompare(b));
-    if (files.length === 0) fail(`${spec} holds no learner files`);
-    return files.map((f) => ({ name: `${spec.replace(/\/$/, "")}/${f.replace(/\.json$/, "")}`, source: resolve(path, f), learner: asLearner(f, JSON.parse(readFileSync(resolve(path, f), "utf8"))) }));
-  }
-  return [{ name: spec, source: path, learner: asLearner(spec, JSON.parse(readFileSync(path, "utf8"))) }];
-}
-
-// The --baseline learner: one learner, so a directory of several fails instead of quietly taking its first file.
-export function baselineOf(spec: string, foundersFile: string): Named {
-  const all = loadLearners(spec, foundersFile);
-  return all.length === 1 ? all[0]! : fail(`--baseline ${spec} holds ${all.length} learners, give one`);
-}
-
-// ---- scoring (transfer and founders) ----
-
-interface Job {
-  learners: Learner[];
-  envs: EnvSpec[];
-  seeds: number[];
-  tasks: [number, number, number][]; // learner, env, seed index
-  pool: PoolEntry[] | null;
-  library: Library;
-}
-type Row = Record<Metric, number>;
-const runTasks = (j: Job): Row[] => j.tasks.map(([g, e, s]) => transferEpisode(j.envs[e]!, j.learners[g]!, j.seeds[s]!, j.pool, j.library));
-
-if (!isMainThread && (workerData as { t11Keep?: true } | null)?.t11Keep) parentPort!.on("message", (j: Job) => parentPort!.postMessage(runTasks(j))); // a kept worker takes one job per message
-
-// Workers kept between calls (a held-out check every few updates would else pay the spawn and module load each time); ref'd only while a job runs.
-const kept: Worker[] = [];
-let keptBusy = false; // the kept workers' message listeners are per call, so two calls at once would mix their rows
-function keptWorkers(n: number): Worker[] {
-  while (kept.length < n) {
-    const w = new Worker(new URL(import.meta.url), { workerData: { t11Keep: true } });
-    w.unref();
-    kept.push(w);
-  }
-  return kept.slice(0, n);
-}
-const runKept = (worker: Worker, job: Job): Promise<Row[]> =>
-  new Promise<Row[]>((ok, bad) => {
-    const off = (): void => { worker.off("message", done); worker.off("error", fail); worker.unref(); };
-    const done = (rows: Row[]): void => { off(); ok(rows); };
-    const fail = (e: unknown): void => { off(); const at = kept.indexOf(worker); if (at >= 0) kept.splice(at, 1); void worker.terminate(); bad(e); }; // a failed worker is replaced on the next call
-    worker.on("message", done);
-    worker.on("error", fail);
-    worker.ref();
-    worker.postMessage(job);
-  });
-
-// Every (learner, env, seed) episode, spread over `threads` workers (inline for one thread). Results are independent of the thread count.
-// offset skips the first seeds, so a check during training (selfPlay --eval-every) does not reuse the bench's own seeds.
-export async function scoreEnvs(learners: Learner[], envs: BatteryEnv[], count: number, threads: number, pool: PoolEntry[] | null = null, library: Library = {}, offset = 0, seedBase = TRANSFER_BASE): Promise<GenomeResult[]> {
-  const seeds = Array.from({ length: count }, (_, k) => seedBase + offset + k);
-  const tasks: [number, number, number][] = [];
-  for (let g = 0; g < learners.length; g++) for (let e = 0; e < envs.length; e++) for (let s = 0; s < count; s++) tasks.push([g, e, s]);
-  const base = { learners, envs: envs.map((e) => e.env), seeds, pool, library };
-  const rows = new Array<Row>(tasks.length);
-  if (threads <= 1) runTasks({ ...base, tasks }).forEach((r, i) => (rows[i] = r));
-  else {
-    if (keptBusy) throw new Error("scoreEnvs with several threads cannot run twice at once");
-    keptBusy = true;
-    let parts: PromiseSettledResult<{ mine: number[]; out: Row[] }>[];
-    try {
-      const workers = keptWorkers(threads);
-      // allSettled: after one worker fails the others still finish their part, so the next call does not get their replies
-      parts = await Promise.allSettled(
-        workers.map((worker, w) => {
-          const mine = tasks.map((_, i) => i).filter((i) => i % threads === w);
-          return runKept(worker, { ...base, tasks: mine.map((i) => tasks[i]!) }).then((out) => ({ mine, out }));
-        }),
-      );
-    } finally {
-      keptBusy = false;
-    }
-    for (const p of parts) if (p.status === "rejected") throw p.reason;
-    for (const p of parts) if (p.status === "fulfilled") p.value.mine.forEach((i, k) => (rows[i] = p.value.out[k]!));
-  }
-  return learners.map((_, g) => ({
-    name: String(g),
-    source: "",
-    envs: Object.fromEntries(
-      envs.map((e, ei) => [e.env.id, Object.fromEntries(METRICS.map((m) => [m, Array.from({ length: count }, (_, s) => rows[(g * envs.length + ei) * count + s]![m])])) as PerSeed]),
-    ),
-  }));
-}
-
-const pick = (m: Record<Metric, number>): Scores => ({ survival: m.survival, foodPerMin: m.foodPerMin, poisonPerMin: m.poisonPerMin });
-const groupsOf = (envs: BatteryEnv[]): Record<string, string> => Object.fromEntries(envs.map((e) => [e.env.id, e.group]));
-
-export function transferScores(g: GenomeResult, envs: BatteryEnv[]): Transfer {
-  const s = summarise(g, groupsOf(envs));
-  return { all: pick(s.all), ...Object.fromEntries(Object.entries(s.byGroup).map(([k, v]) => [k, pick(v)])) };
-}
-
-// Share of episodes in which the learner died without a single bite (starved on the way to food), per founders env and over all of them.
-export function zeroFoodShares(g: GenomeResult, envs: BatteryEnv[]): Record<string, number> {
-  return { all: summarise(g, groupsOf(envs)).all.zeroFood, ...Object.fromEntries(envs.map((e) => [e.env.id, mean(g.envs[e.env.id]!.zeroFood)])) };
-}
-
-export type PairedScores = Record<Measure, Ci>;
-export function pairedTransfer(a: GenomeResult, b: GenomeResult, envs: BatteryEnv[]): Record<string, PairedScores> {
-  const d = pairedDifference(a, b, groupsOf(envs));
-  const pickCi = (m: Record<Metric, Ci>): PairedScores => Object.fromEntries(MEASURES.map((k) => [k, m[k]])) as PairedScores;
-  return { all: pickCi(d.all), ...Object.fromEntries(Object.entries(d.byGroup).map(([k, v]) => [k, pickCi(v)])) };
-}
-
-// ---- Live check ----
-
 interface Tracked { id: number; life: number; children: number; food: number; poison: number; alive: boolean }
 
 // One Live world (server LiveWorld seeded with `founderCopies` of each founder) with `copies` of the learner inserted at visitor energy, run for `seconds`; the server modules are only read.
@@ -234,14 +97,10 @@ export async function liveWorldScore(learner: Learner, world: number, copies: nu
   const { LIVE, liveConfig } = await import(new URL("config.ts", root).href);
   const { loadFounders } = await import(new URL("founders.ts", root).href);
   const { LiveWorld } = await import(new URL("liveWorld.ts", root).href);
-  const mulberry32 = (a0: number): (() => number) => {
-    let a = a0 >>> 0;
-    return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  };
   const config = structuredClone(liveConfig);
   config.seed = world;
   const live = new LiveWorld(config, null, null);
-  const rnd = mulberry32(world);
+  const rnd = createRng(world).next;
   live.seedFounders(loadFounders(foundersFile), rnd, founderCopies);
   const eco = live.eco;
   const r = config.creature.radius;
@@ -303,7 +162,7 @@ async function main(): Promise<void> {
   const frSec = (performance.now() - t1) / 1000 / all.length;
 
   const vEnvs = validationEnvs();
-  const vr = a.val ? await scoreEnvs(learners, vEnvs, a.seeds, a.threads, pool, library, 0, VALIDATION_SEED_BASE) : null;
+  const vr = a.val ? await scoreEnvs(learners, vEnvs, a.seeds, a.threads, pool, library, VALIDATION_SEED_BASE) : null;
 
   const live: (LiveScores | null)[] = [], liveSec: number[] = [];
   for (const n of all) {
@@ -354,4 +213,4 @@ async function main(): Promise<void> {
   }
 }
 
-if (isMainThread && process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

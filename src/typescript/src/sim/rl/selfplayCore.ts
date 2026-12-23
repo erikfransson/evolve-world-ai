@@ -3,8 +3,7 @@ import { createRng, deriveSeed } from "../rng.ts";
 import { BLANK_ENV } from "./env.ts";
 import type { Learner } from "./env.ts";
 import { SURVIVAL_REWARD } from "./crowdRollout.ts";
-import type { BodyRollout, CrowdPolicy } from "./crowdRollout.ts";
-import type { CrowdJob, LeaguePool } from "../../worker/leaguePoolCore.ts";
+import type { BodyRollout, CrowdJob, CrowdPolicy, CrowdResult } from "./crowdRollout.ts";
 import { createLeague, cyclingIndex, drawWorld, forgettingIndex, loadLeague, memberById, recordUpdates, recordWorld, saveLeague, setTrained, addFixed } from "./league.ts";
 import type { BodyRow, League, LeagueConfig } from "./league.ts";
 import { averageLearners } from "./average.ts";
@@ -20,7 +19,10 @@ import type { GroupSpec, Regime } from "./selfplayWorlds.ts";
 // records the bodies' lives in the league's payoff table and counts one main update. World seeds are a function of the seed and the world
 // counter (below HELD_BASE), so a run is deterministic and a resumed run equals an uninterrupted one.
 
-export type CrowdPool = LeaguePool;
+// Plays the worlds and returns their results in job order; lateCritic stands in for the policies' null critics (worker/leaguePool.ts).
+export interface CrowdPool {
+  play(jobs: readonly CrowdJob[], lateCritic?: Promise<Float32Array>): Promise<CrowdResult[]>;
+}
 
 export interface CoreOptions {
   worlds: number;
@@ -100,7 +102,7 @@ export interface RoundLog {
   gradNorm: number;
   saturated: number[]; // share of hidden units with |activation| > SAT_ACT, per hidden layer
   thetaNorm: number; // L2 norm of the policy weights after the update
-  learnSec: number; // wall seconds of the update
+  learnSec: number; // wall seconds of the update. With a critic runner only the policy's half, as the critic trains during the next round's play
   playSec?: number; // wall seconds of the worlds' play (pool.play)
   evalSec?: number; // wall seconds of the held-out check this round (0 when none)
   heldOut?: HeldScore; // the held-out check after this update (evalEvery)
@@ -142,6 +144,7 @@ export interface CoreState {
   worldCounter: number;
   round: number;
   best?: number | null; // best held-out survival so far, saved only with evalEvery
+  bestConfirm?: number; // that learner's survival on the confirm hook's seeds (absent without the hook and in older states)
   checkVersion?: number; // the held-out check that scored best (absent: before the founders-rival check, so best is stale)
   avg?: number[][]; // the average's weight snapshots, saved only with avgEvery
 }
@@ -149,7 +152,7 @@ export interface CoreState {
 // What the held-out check needs from its host: how to score a learner, and what to do with a new best.
 export interface CheckHooks {
   score: (l: Learner, seeds: number) => Promise<HeldScore>;
-  confirm?: (l: Learner, seeds: number, bar: number) => Promise<boolean>; // a candidate that beat the best score must also beat it (bar, from the first seed block) on other seeds; the maximum over many checks on one block is noise
+  confirm?: (l: Learner, seeds: number) => Promise<number>; // survival on a second seed block, where a candidate must beat the best learner too; the maximum over many checks on one block is noise
   onBest?: (l: Learner) => void;
 }
 
@@ -159,6 +162,7 @@ export class SelfPlayCore {
   league: League;
   round = 0;
   best: number | null = null; // best held-out survival so far
+  private bestConfirm: number | null = null; // the same learner's score by the confirm hook; null: unknown, so the next learner to beat best is taken and sets it
   private readonly hooks: CheckHooks | undefined;
   private readonly o: CoreOptions;
   private readonly pool: CrowdPool;
@@ -191,8 +195,9 @@ export class SelfPlayCore {
     return { plan: this.start.plan, genome: Float32Array.from(this.ppo.theta) };
   }
 
+  // With a critic runner: call ppo.critic.settle() first.
   save(): CoreState {
-    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round, ...(this.o.evalEvery > 0 ? { best: this.best, checkVersion: CHECK_VERSION } : {}), ...(this.o.avgEvery > 0 ? { avg: this.avgRing.map((t) => Array.from(t)) } : {}) };
+    return { ppo: this.ppo.save(), league: saveLeague(this.league), rng: this.rng.state, worldCounter: this.worldCounter, round: this.round, ...(this.o.evalEvery > 0 ? { best: this.best, ...(this.bestConfirm === null ? {} : { bestConfirm: this.bestConfirm }), checkVersion: CHECK_VERSION } : {}), ...(this.o.avgEvery > 0 ? { avg: this.avgRing.map((t) => Array.from(t)) } : {}) };
   }
 
   load(saved: CoreState, glen: (plan: Learner["plan"]) => number): void {
@@ -202,6 +207,7 @@ export class SelfPlayCore {
     this.worldCounter = saved.worldCounter;
     this.round = saved.round;
     this.best = (saved.checkVersion ?? 0) >= CHECK_VERSION ? saved.best ?? null : null; // an older check scored a different thing: the next check sets a new best
+    this.bestConfirm = this.best === null ? null : saved.bestConfirm ?? null;
     this.avgRing = (saved.avg ?? []).map((t) => Float32Array.from(t));
   }
 
@@ -216,9 +222,12 @@ export class SelfPlayCore {
   async check(): Promise<{ heldOut: HeldScore; best: boolean }> {
     const l = this.learner();
     const heldOut = await this.hooks!.score(l, this.o.evalSeeds);
-    const best = this.best === null || (heldOut.survival > this.best && (!this.hooks!.confirm || (await this.hooks!.confirm(l, this.o.evalSeeds, this.best))));
+    if (this.best !== null && !(heldOut.survival > this.best)) return { heldOut, best: false };
+    const second = (await this.hooks!.confirm?.(l, this.o.evalSeeds)) ?? null;
+    const best = this.best === null || this.bestConfirm === null || (second !== null && second > this.bestConfirm);
     if (best) {
       this.best = heldOut.survival;
+      this.bestConfirm = second;
       this.hooks!.onBest?.(l);
     }
     return { heldOut, best };
@@ -229,7 +238,8 @@ export class SelfPlayCore {
     const { o, rng, league: live } = this;
     const t0 = performance.now();
     const start = this.start;
-    const policy: CrowdPolicy = { theta: Float32Array.from(this.ppo.theta), critic: Float32Array.from(this.ppo.save().critic), logStd: Float64Array.from(this.ppo.logStd), criticHidden: o.hidden };
+    const critic = this.ppo.critic.ready; // null with a critic runner still in training, and the worlds play meanwhile
+    const policy: CrowdPolicy = { theta: Float32Array.from(this.ppo.theta), critic: critic && Float32Array.from(critic), logStd: Float64Array.from(this.ppo.logStd), criticHidden: o.hidden };
     // Draw every world of the round first (the rng order does not depend on the play).
     const jobs: CrowdJob[] = [];
     const meta: { regime: Regime; names: string[]; seconds: number }[] = [];
@@ -255,7 +265,8 @@ export class SelfPlayCore {
       meta.push({ regime, names: jobs[jobs.length - 1]!.world.groups.map((g) => g.name), seconds: d.seconds }); // the built world's groups, which end with the hunt dummies
     }
     const tp = performance.now();
-    const results = await this.pool.play(jobs);
+    const results = await this.pool.play(jobs, this.ppo.critic.late);
+    await this.ppo.critic.settle();
     const playSec = (performance.now() - tp) / 1000;
     const rollouts: BodyRollout[] = [];
     const lives: number[] = [], shares: number[] = [], learnLives: number[] = [], foods: number[] = [], poisons: number[] = [];

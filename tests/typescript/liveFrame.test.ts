@@ -20,7 +20,7 @@ function oldFrame(e: Ecosystem): Uint8Array {
   for (let i = 0; i < f.count; i++) age[i] = e.get(f.ids[i]!)!.ageTicks * e.config.dt;
   return encodeCreatures(e.tick, { ...f, age, radius: e.config.creature.radius }, e.config.world, fullEnergy(e.config.eco));
 }
-const newFrame = (e: Ecosystem): Uint8Array => encodeMembers(e.tick, e.members, e.config.dt, e.config.creature.radius, e.config.world, fullEnergy(e.config.eco));
+const newFrame = (e: Ecosystem): Uint8Array => encodeMembers(e.tick, e.members, e.config.dt, e.config.creature.radius, e.config.world, fullEnergy(e.config.eco), e.residentRows());
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && Buffer.compare(a, b) === 0;
 
 function seeded(wasm: boolean): LiveWorld {
@@ -35,12 +35,13 @@ describe.each([false, true])("creature frame bytes, resident bodies %s", (wasm) 
   it("equals readCreatures + encodeCreatures over a run with births, deaths, odd values and added creatures", () => {
     const w = seeded(wasm);
     const e = w.eco;
+    if (wasm) expect(e.residentRows(), "the resident path is the one under test").not.toBeNull();
     let compared = 0;
     for (let step = 0; step < 1500; step++) {
       e.step();
       if (step === 100) {
         const ms = e.members;
-        const odd = [1e6, -1e6, 7, -7, Math.PI, -Math.PI, 2 * Math.PI, 1e-30, -1e-30, NaN, Infinity];
+        const odd = [1e6, -1e6, 7, -7, Math.PI, -Math.PI, 2 * Math.PI, 1e-30, -1e-30, NaN, Infinity, -Infinity, -0, 3 * 2 * Math.PI + 0.5, -5 * 2 * Math.PI - 0.5, 1e300];
         ms.forEach((m, i) => {
           const s = m.creature.state;
           s.heading = odd[i % odd.length]!;

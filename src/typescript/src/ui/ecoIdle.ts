@@ -61,16 +61,14 @@ export function drawIdleWorld(ctx: CanvasRenderingContext2D, config: EcoConfig, 
   ctx.strokeStyle = WALL;
   ctx.lineWidth = 2 * dpr;
   ctx.strokeRect(x, y, ww, wh);
-  ctx.fillStyle = "rgba(11, 29, 22, 0.8)"; // plate so the label stays readable over the items
+  if (terrain) return;
+  ctx.fillStyle = "rgba(8, 21, 16, 0.86)"; // plate so the words stay readable
   ctx.beginPath();
-  ctx.roundRect(w / 2 - 80 * dpr, h / 2 - 28 * dpr, 160 * dpr, 56 * dpr, 10 * dpr);
+  ctx.roundRect(w / 2 - 80 * dpr, h / 2 - 18 * dpr, 160 * dpr, 36 * dpr, 10 * dpr);
   ctx.fill();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = "rgba(143, 174, 159, 0.85)";
-  ctx.font = `500 ${15 * dpr}px ${FONT}`;
-  ctx.fillText(`${config.world.width} × ${config.world.height}`, w / 2, h / 2 - 10 * dpr);
-  ctx.fillStyle = "rgba(143, 174, 159, 0.6)";
-  ctx.font = `${13 * dpr}px ${FONT}`;
-  ctx.fillText(terrain ? "Press Start" : "Building the map", w / 2, h / 2 + 12 * dpr);
+  ctx.fillStyle = "#d6e4dc";
+  ctx.font = `500 ${14 * dpr}px ${FONT}`;
+  ctx.fillText("Building the map", w / 2, h / 2);
 }

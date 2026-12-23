@@ -7,9 +7,9 @@
 ;; Rock (Terrain, as World.gatherRock): rockMaxR, invRockCell, rockCols (0 for no rock), rockRows, rockStart (cols*rows+1), rockOrder, rockXYR (f64 x y r per disc).
 ;;   Rock discs join the item candidates as kind 3 (wall), after the items, so a ray reports the nearest of wall, rock, item and creature.
 ;; Candidate walks keep an item or disc only inside the ray distance and inside the wedge of the two outer rays widened by the radius (everything when the rays span 180 degrees or more); the crowd walk does the same in f32.
-;; Early-out: a creature with no item, rock disc or creature candidate, no wall in range and no detail record writes all-zero features and skips the ray passes.
+;; Early-out: a creature with no item, rock disc or creature candidate and no wall in range writes all-zero features and skips the ray passes.
 ;; Otherwise each candidate is first tested against two rays at a time (f64x2) by the distance s of the ray to the centre, and only the rays that pass run the exact hit test, in candidate order.
-;; A creature with no creature candidate and no detail record takes the f64 results straight to features; the rest run the crowd rays (f32x4, four rays at a time) and merge the hits.
+;; A creature with no creature candidate takes the f64 results straight to features; the rest run the crowd rays (f32x4, four rays at a time) and merge the hits.
 ;; Creature record, 64 bytes (layout.ts REC_*, double-brace tokens below): f64 x y cos sin L; i32 self, rays, offsets (f64 cos[rays], then sin[rays]), input (byte address),
 ;;   detail (0, or the address where to also write each ray as f64 closeness, i32 kind, i32 crowd slot hit or -1, for the UI).
 ;; Ray scratch (max 64 rays): dx f64@0 dy f64@512 clo f64@1024 kind i32@1536 dxf f32@1792 dyf f32@2048 best f32@2304 hit i32@2560.
@@ -202,12 +202,41 @@
     (br $wcyl@s)))
   {{end}}
 
-  ;; Per creature, five ways to write its features (a creature takes exactly one):
+  ;; $detail: the UI record per ray (f64 closeness, i32 kind, i32 crowd slot hit or -1) from the scratch the feature path left. mode 0: early-out, nothing seen; mode 1: no creature candidate, scratch holds best and kind, closeness not yet computed;
+  ;; mode 2: closeness is in scratch, and a crowd hit (hit slot >= 0) gives closeness from its f32 distance and kind 4.
+  (func $detail (param $scr i32) (param $det i32) (param $nR i32) (param $L f64) (param $mode i32)
+    (local $i i32) (local $ps i32) (local $kind i32) (local $clo f64) (local $k i32) (local $L32 f32) (local $o i32)
+    (local.set $L32 (f32.demote_f64 (local.get $L)))
+    (block $d (loop $l
+      (br_if $d (i32.ge_s (local.get $i) (local.get $nR)))
+      (local.set $ps (i32.add (local.get $scr) (i32.shl (local.get $i) (i32.const 2))))
+      (local.set $o (i32.add (local.get $det) (i32.shl (local.get $i) (i32.const 4))))
+      (local.set $kind (i32.const 0))
+      (local.set $clo (f64.const 0))
+      (local.set $k (i32.const -1))
+      (if (local.get $mode) (then
+        (local.set $kind (i32.load offset=1536 (local.get $ps)))
+        (local.set $clo (f64.load offset=1024 (i32.add (local.get $scr) (i32.shl (local.get $i) (i32.const 3)))))
+        (if (i32.eq (local.get $mode) (i32.const 1))
+          (then (if (i32.eqz (local.get $kind)) (then (local.set $clo (f64.const 0)))
+            (else (local.set $clo (f64.sub (f64.const 1) (f64.div (local.get $clo) (local.get $L)))))))
+          (else
+            (local.set $k (i32.load offset=2560 (local.get $ps)))
+            (if (i32.ge_s (local.get $k) (i32.const 0)) (then
+              (local.set $clo (f64.sub (f64.const 1) (f64.div (f64.promote_f32 (f32.load offset=2304 (local.get $ps))) (f64.promote_f32 (local.get $L32)))))
+              (local.set $kind (i32.const 4))))))))
+      (f64.store (local.get $o) (local.get $clo))
+      (i32.store offset=8 (local.get $o) (local.get $kind))
+      (i32.store offset=12 (local.get $o) (local.get $k))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l))))
+
+  ;; Per creature, four ways to write its features (a creature takes exactly one; the detail record never changes the path):
   ;;  1. early-out ($busy block): nothing in sight, so the all-zero features, no ray passes.
-  ;;  2. no creature candidate and no detail record: $emit with closeness computed from best and kind (calc 1).
-  ;;  3. crowd rays run but none hit a creature and no detail record ($unseen): $emit with closeness from scratch (calc 0).
-  ;;  4. no detail record, some creature hit ($ll): one pass, the seen-creature branch instead of selects.
-  ;;  5. detail record ($wl): the general pass over every ray, also writing the UI detail (closeness, kind, slot).
+  ;;  2. no creature candidate: $emit with closeness computed from best and kind (calc 1).
+  ;;  3. crowd rays run but none hit a creature ($unseen): $emit with closeness from scratch (calc 0).
+  ;;  4. some creature hit ($ll): one pass, the seen-creature branch instead of selects.
+  ;; After the path, a creature with a detail record gets $detail, which reads the scratch the path left ($dm says how).
   (func (export "sense") (param $P i32)
     (local $kinds v128) (local $ones v128) (local $three v128) (local $j i32) (local $n i32) (local $q i32) (local $nR i32) (local $i i32) (local $stride i32)
     (local $x f64) (local $y f64) (local $hc f64) (local $hs f64) (local $L f64) (local $self i32) (local $off i32) (local $inp i32)
@@ -217,7 +246,7 @@
     (local $cx0 i32) (local $cx1 i32) (local $cy0 i32) (local $cy1 i32) (local $cx i32) (local $cy i32) (local $c i32)
     (local $it i32) (local $fx f64) (local $fy f64) (local $d2 f64) (local $cp i32) (local $ce i32) (local $inv f64) (local $cols i32) (local $rows i32)
     (local $dx f64) (local $dy f64) (local $best f64) (local $kind i32) (local $tw f64) (local $t f64) (local $b f64) (local $cc f64) (local $disc f64)
-    (local $ie i32) (local $cur i32) (local $sp i32) (local $spp i32) (local $det i32) (local $walls i32) (local $clo f64) (local $oc f64) (local $os f64)
+    (local $ie i32) (local $cur i32) (local $sp i32) (local $spp i32) (local $det i32) (local $dm i32) (local $walls i32) (local $clo f64) (local $oc f64) (local $os f64)
     ;; crowd phase
     (local $x32 f32) (local $y32 f32) (local $L32 f32) (local $rc f32) (local $invc f32) (local $r2c f32) (local $farc f32) (local $far2c f32) (local $marginc f32) (local $nmarginc f32)
     (local $d0xf f32) (local $d0yf f32) (local $d1xf f32) (local $d1yf f32) (local $fxf f32) (local $fyf f32) (local $d2f f32)
@@ -230,7 +259,7 @@
     ;; rock
     (local $rcols i32) (local $rrows i32) (local $rstart i32) (local $rorder i32) (local $rxyr i32) (local $rmax f64) (local $rinv f64)
     (local $rext f64) (local $rr f64) (local $rfar f64) (local $rm f64) (local $di i32) (local $rlb i32) (local $skip i32)
-    (local $cc32 f32) (local $ks i32) (local $sb i32) (local $posv v128) (local $fv v128) (local $invv v128) (local $wlo v128) (local $whi v128) (local $w v128) (local $wmin v128) (local $wmaxI v128) (local $wmaxC v128) (local $pv4 v128) (local $ov4 v128) (local $invcv v128) (local $p0 i32) (local $p1 i32) (local $rstep i32) (local $ge i32)
+    (local $ks i32) (local $sb i32) (local $posv v128) (local $fv v128) (local $invv v128) (local $wlo v128) (local $whi v128) (local $w v128) (local $wmin v128) (local $wmaxI v128) (local $wmaxC v128) (local $pv4 v128) (local $ov4 v128) (local $invcv v128) (local $p0 i32) (local $p1 i32) (local $rstep i32) (local $ge i32)
     (local.set $n (i32.load offset={{S_N}} (local.get $P)))
     (local.set $stride (i32.load offset={{S_STRIDE}} (local.get $P)))
     (local.set $cand (i32.load offset={{S_CAND}} (local.get $P)))
@@ -436,9 +465,9 @@
       (local.set $cx1 (i32x4.extract_lane 2 (local.get $w)))
       (local.set $cy1 (i32x4.extract_lane 3 (local.get $w)))
       (if (i32.gt_s (local.get $cx0) (local.get $cx1)) (then (local.set $cy1 (i32.sub (local.get $cy0) (i32.const 1)))))
-      ;; early-out: nothing in sight (no item, rock disc or creature candidate, no wall in range, no detail record) means every ray reads "nothing", all features 0
+      ;; early-out: nothing in sight (no item, rock disc or creature candidate, no wall in range) means every ray reads "nothing", all features 0
       (block $busy
-        (br_if $busy (i32.or (i32.ne (local.get $ce) (local.get $cand)) (i32.or (local.get $walls) (local.get $det))))
+        (br_if $busy (i32.or (i32.ne (local.get $ce) (local.get $cand)) (local.get $walls)))
         ;; the crowd walk of the creature phase below without its writes: any other creature inside the distance and wedge
         (local.set $mk (i32.const 0))
         (local.set $cy (local.get $cy0))
@@ -453,6 +482,7 @@
         (block $zd1 (loop $zl1 (br_if $zd1 (i32.ge_s (local.get $i) (local.get $e)))
           (i32.store (i32.add (local.get $inp) (local.get $i)) (i32.const 0))
           (local.set $i (i32.add (local.get $i) (i32.const 4))) (br $zl1)))
+        (local.set $dm (i32.const 0))
         (br $jn))
       ;; directions by angle addition
       (local.set $i (call $dirsPairs (local.get $scr) (local.get $off) (local.get $nR) (local.get $hc) (local.get $hs) (i32.eqz (local.get $walls)) (local.get $L)))
@@ -553,10 +583,12 @@
       (local.set $cy (local.get $cy0))
       {{crowdWalk 0 1 f}}
       (local.set $ce (local.get $cp))
-      ;; no creature candidate and no detail record: no ray can see a creature, so the features are closeness, the one-hot and zeros
-      (if (i32.and (i32.eq (local.get $ce) (local.get $cand)) (i32.eqz (local.get $det))) (then
+      ;; no creature candidate: no ray can see a creature, so the features are closeness, the one-hot and zeros
+      (if (i32.eq (local.get $ce) (local.get $cand)) (then
         (call $emit (local.get $scr) (local.get $inp) (local.get $nR) (local.get $stride) (local.get $L) (i32.const 1))
+        (local.set $dm (i32.const 1))
         (br $jn)))
+      (local.set $dm (i32.const 2))
       ;; closeness, and the crowd rays' inputs
       (local.set $i (call $closePairs (local.get $scr) (local.get $L) (local.get $nR)))
       (block $rd2 (loop $rl2
@@ -601,74 +633,39 @@
       (local.set $i (i32.const 0))
       (local.set $sb (i32.shl (local.get $stride) (i32.const 2)))
       (local.set $base (local.get $inp))
-      ;; no creature seen and no detail record: every ray's features are closeness, the one-hot and zeros
-      (if (i32.eqz (local.get $det)) (then (if (call $unseen (local.get $scr) (local.get $nR))
-        (then (call $emit (local.get $scr) (local.get $base) (local.get $nR) (local.get $stride) (local.get $L) (i32.const 0)) (local.set $i (local.get $nR))))))
+      ;; no creature seen: every ray's features are closeness, the one-hot and zeros
+      (if (call $unseen (local.get $scr) (local.get $nR))
+        (then (call $emit (local.get $scr) (local.get $base) (local.get $nR) (local.get $stride) (local.get $L) (i32.const 0)) (local.set $i (local.get $nR))))
       (local.set $kinds (v128.const i32x4 -1 1 2 3))
       (local.set $ones (v128.const f32x4 1 1 1 1))
-      ;; no detail record: the same features as the loop below, with the seen-creature branch instead of selects; the zero tail is right-aligned v128 stores (overshoot only into the head, stored after)
-      (if (i32.eqz (local.get $det)) (then
-        (block $ld (loop $ll
-          (br_if $ld (i32.ge_s (local.get $i) (local.get $nR)))
-          (local.set $ps (i32.add (local.get $scr) (i32.shl (local.get $i) (i32.const 2))))
-          (local.set $k (i32.load offset=2560 (local.get $ps)))
-          (local.set $g (i32.add (local.get $base) (i32.sub (local.get $sb) (i32.const 16))))
-          (block $zd (loop $zl
-            (br_if $zd (i32.le_u (local.get $g) (local.get $base)))
-            (v128.store (local.get $g) (v128.const i64x2 0 0))
-            (local.set $g (i32.sub (local.get $g) (i32.const 16)))
-            (br $zl)))
-          (if (i32.ge_s (local.get $k) (i32.const 0)) (then
-            (v128.store (local.get $base) (f32x4.replace_lane 0 (v128.const i64x2 0 0)
-              (f32.demote_f64 (f64.sub (f64.const 1) (f64.div (f64.promote_f32 (f32.load offset=2304 (local.get $ps))) (f64.promote_f32 (local.get $L32)))))))
-            (if (i32.gt_s (local.get $stride) (i32.const 4)) (then
-              (local.set $sp (i32.load (i32.add (local.get $spp) (i32.shl (local.get $k) (i32.const 2)))))
-              (if (i32.lt_u (local.get $sp) (i32.sub (local.get $stride) (i32.const 5))) (then
-                (f32.store offset=16 (i32.add (local.get $base) (i32.shl (local.get $sp) (i32.const 2))) (f32.const 1))))
-              (f32.store (i32.add (local.get $base) (i32.sub (local.get $sb) (i32.const 4))) (f32.load (i32.add (local.get $sigp) (i32.shl (local.get $k) (i32.const 2))))))))
-          (else
-            (v128.store (local.get $base) (f32x4.replace_lane 0
-              (v128.and (i32x4.eq (i32x4.splat (i32.load offset=1536 (local.get $ps))) (local.get $kinds)) (local.get $ones))
-              (f32.demote_f64 (f64.load offset=1024 (i32.add (local.get $scr) (i32.shl (local.get $i) (i32.const 3)))))))))
-          (local.set $base (i32.add (local.get $base) (local.get $sb)))
-          (local.set $i (i32.add (local.get $i) (i32.const 1)))
-          (br $ll)))))
-      (block $wd (loop $wl
-        (br_if $wd (i32.ge_s (local.get $i) (local.get $nR)))
+      ;; the seen-creature branch instead of selects; the zero tail is right-aligned v128 stores (overshoot only into the head, stored after)
+      (block $ld (loop $ll
+        (br_if $ld (i32.ge_s (local.get $i) (local.get $nR)))
         (local.set $ps (i32.add (local.get $scr) (i32.shl (local.get $i) (i32.const 2))))
-        (local.set $kind (i32.load offset=1536 (local.get $ps)))
-        (local.set $clo (f64.load offset=1024 (i32.add (local.get $scr) (i32.shl (local.get $i) (i32.const 3)))))
         (local.set $k (i32.load offset=2560 (local.get $ps)))
+        (local.set $g (i32.add (local.get $base) (i32.sub (local.get $sb) (i32.const 16))))
+        (block $zd (loop $zl
+          (br_if $zd (i32.le_u (local.get $g) (local.get $base)))
+          (v128.store (local.get $g) (v128.const i64x2 0 0))
+          (local.set $g (i32.sub (local.get $g) (i32.const 16)))
+          (br $zl)))
         (if (i32.ge_s (local.get $k) (i32.const 0)) (then
-          (local.set $clo (f64.sub (f64.const 1) (f64.div (f64.promote_f32 (f32.load offset=2304 (local.get $ps))) (f64.promote_f32 (local.get $L32)))))
-          (local.set $kind (i32.const 4))))
-        (if (local.get $det) (then
-          (f64.store (i32.add (local.get $det) (i32.shl (local.get $i) (i32.const 4))) (local.get $clo))
-          (i32.store offset=8 (i32.add (local.get $det) (i32.shl (local.get $i) (i32.const 4))) (local.get $kind))
-          (i32.store offset=12 (i32.add (local.get $det) (i32.shl (local.get $i) (i32.const 4))) (local.get $k))))
-        ;; Crowd feature extension point: the seen creature is crowd slot $k (-1 for none); per-slot tables like sig are indexed by it here.
-        ;; closeness, then the one-hot of food, poison and wall (kind 1 to 3) in one store
-        (v128.store (local.get $base)
-          (f32x4.replace_lane 0
-            (v128.and (i32x4.eq (i32x4.splat (local.get $kind)) (local.get $kinds)) (local.get $ones))
-            (f32.demote_f64 (local.get $clo))))
-        ;; creature features: one flag per species at offset 16 (S = stride - 5), then the squashed seen energy; no branch on the seen creature, slot 0 stands in for none
-        (local.set $ks (select (local.get $k) (i32.const 0) (i32.ge_s (local.get $k) (i32.const 0))))
-        (local.set $cc32 (select (f32.load (i32.add (local.get $sigp) (i32.shl (local.get $ks) (i32.const 2)))) (f32.const 0) (i32.ge_s (local.get $k) (i32.const 0))))
-        (if (i32.gt_s (local.get $stride) (i32.const 4)) (then
-          (local.set $sp (select (i32.load (i32.add (local.get $spp) (i32.shl (local.get $ks) (i32.const 2)))) (i32.const -1) (i32.ge_s (local.get $k) (i32.const 0))))
-          (local.set $g (i32.const 0))
-          (block $sd (loop $sl
-            (br_if $sd (i32.ge_s (local.get $g) (i32.sub (local.get $stride) (i32.const 5))))
-            (f32.store offset=16 (i32.add (local.get $base) (i32.shl (local.get $g) (i32.const 2)))
-              (select (f32x4.extract_lane 0 (local.get $ones)) (f32.const 0) (i32.eq (local.get $sp) (local.get $g))))
-            (local.set $g (i32.add (local.get $g) (i32.const 1)))
-            (br $sl)))
-          (f32.store offset=16 (i32.add (local.get $base) (i32.shl (i32.sub (local.get $stride) (i32.const 5)) (i32.const 2))) (local.get $cc32))))
+          (v128.store (local.get $base) (f32x4.replace_lane 0 (v128.const i64x2 0 0)
+            (f32.demote_f64 (f64.sub (f64.const 1) (f64.div (f64.promote_f32 (f32.load offset=2304 (local.get $ps))) (f64.promote_f32 (local.get $L32)))))))
+          (if (i32.gt_s (local.get $stride) (i32.const 4)) (then
+            (local.set $sp (i32.load (i32.add (local.get $spp) (i32.shl (local.get $k) (i32.const 2)))))
+            (if (i32.lt_u (local.get $sp) (i32.sub (local.get $stride) (i32.const 5))) (then
+              (f32.store offset=16 (i32.add (local.get $base) (i32.shl (local.get $sp) (i32.const 2))) (f32.const 1))))
+            (f32.store (i32.add (local.get $base) (i32.sub (local.get $sb) (i32.const 4))) (f32.load (i32.add (local.get $sigp) (i32.shl (local.get $k) (i32.const 2))))))))
+        (else
+          (v128.store (local.get $base) (f32x4.replace_lane 0
+            (v128.and (i32x4.eq (i32x4.splat (i32.load offset=1536 (local.get $ps))) (local.get $kinds)) (local.get $ones))
+            (f32.demote_f64 (f64.load offset=1024 (i32.add (local.get $scr) (i32.shl (local.get $i) (i32.const 3)))))))))
         (local.set $base (i32.add (local.get $base) (local.get $sb)))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $wl)))
+        (br $ll)))
       )
+      (if (local.get $det) (then (call $detail (local.get $scr) (local.get $det) (local.get $nR) (local.get $L) (local.get $dm))))
       (local.set $j (i32.add (local.get $j) (i32.const 1)))
       (br $jl))))
 

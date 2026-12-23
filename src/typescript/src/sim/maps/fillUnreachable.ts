@@ -40,7 +40,6 @@ export function fillUnreachable(rock: Disc[], width: number, height: number): vo
   const blocked = new Uint8Array(n * n); // bit 1: no item fits, bit 2: no creature fits
   const seen = new Uint8Array(n * n);
   const dist = new Float64Array(n * n);
-  const line = new Float64Array(n);
   const src = new Float64Array(n);
   const v = new Int32Array(n);
   const z = new Float64Array(n + 1);
@@ -102,16 +101,18 @@ export function fillUnreachable(rock: Disc[], width: number, height: number): vo
       if (q >= n) visit(q - n);
       if (q + n < n * n) visit(q + n);
     }
-    let any = false; // any item ground in the core that no creature position reaches
-    for (let j = lo; j < hi && !any; j++) for (let i = lo; i < hi && !any; i++) any = !seen[j * n + i] && !(blocked[j * n + i]! & 1);
-    if (!any) continue;
-    for (let q = 0; q < n * n; q++) dist[q] = seen[q] ? 0 : Infinity;
-    sqDist2d(dist, n, line, src, v, z);
-    // in the core: world units to the nearest creature position found, or to the raster's edge when that is nearer (ground beyond it is unseen)
-    for (let j = lo; j < hi; j++) for (let i = lo; i < hi; i++) dist[j * n + i] = Math.min(Math.sqrt(dist[j * n + i]!) * S, (Math.min(i, j, n - 1 - i, n - 1 - j) + 0.5) * S);
+    const open: number[] = []; // the core's item ground that no creature position reaches
+    for (let j = lo; j < hi; j++) for (let i = lo; i < hi; i++) if (!seen[j * n + i] && !(blocked[j * n + i]! & 1)) open.push(j * n + i);
+    if (open.length === 0) continue;
+    // world units to the nearest creature position found, or to the raster's edge when that is nearer (ground beyond it is unseen); a few cells ask the seen ones directly, many take the whole transform
+    if (!nearestSeen(open, seen, dist, n)) {
+      for (let q = 0; q < n * n; q++) dist[q] = seen[q] ? 0 : Infinity;
+      sqDist2d(dist, n, src, v, z);
+      for (const q of open) dist[q] = Math.sqrt(dist[q]!);
+    }
+    for (const q of open) dist[q] = Math.min(dist[q]! * S, (Math.min(q % n, Math.floor(q / n), n - 1 - (q % n), n - 1 - Math.floor(q / n)) + 0.5) * S);
     // the core's unreachable item ground, deepest first, each filled by a disc reaching to the nearest creature position
-    const lost: number[] = [];
-    for (let j = lo; j < hi; j++) for (let i = lo; i < hi; i++) if (!(blocked[j * n + i]! & 1) && dist[j * n + i]! > SOLID_BODY + item) lost.push(j * n + i);
+    const lost = open.filter((q) => dist[q]! > SOLID_BODY + item);
     lost.sort((a, b) => dist[b]! - dist[a]! || a - b);
     for (const q of lost) {
       if (blocked[q]! & 1) continue;
@@ -125,23 +126,45 @@ export function fillUnreachable(rock: Disc[], width: number, height: number): vo
   }
 }
 
-// Squared Euclidean distance transform in place (Felzenszwalb and Huttenlocher): f holds 0 at the sources and Infinity elsewhere, in cells.
-function sqDist2d(f: Float64Array, n: number, line: Float64Array, src: Float64Array, v: Int32Array, z: Float64Array): void {
-  for (let j = 0; j < n; j++) {
-    for (let k = 0; k < n; k++) line[k] = f[j * n + k]!;
-    if (sqDist1d(line, src, n, v, z)) for (let k = 0; k < n; k++) f[j * n + k] = line[k]!;
+const NEAR_BUDGET = 2; // rasters' worth of cells nearestSeen may look at in all, before the transform does better
+// Sets dist of each listed cell to the distance in cells to the nearest seen cell (Infinity when there is none), the value sqDist2d gives, by looking ring
+// by ring round the cell; false, with dist unspecified, when that takes more than NEAR_BUDGET rasters of looks.
+export function nearestSeen(cells: readonly number[], seen: Uint8Array, dist: Float64Array, n: number): boolean {
+  let budget = NEAR_BUDGET * n * n;
+  for (const q of cells) {
+    const ci = q % n;
+    const cj = (q - ci) / n;
+    let best = Infinity; // squared, in cells
+    for (let r = 0; r * r < best && r < n; r++) {
+      budget -= 8 * r + 1;
+      if (budget < 0) return false;
+      for (let j = Math.max(0, cj - r); j <= Math.min(n - 1, cj + r); j++) {
+        const dj = j - cj;
+        const step = Math.abs(dj) === r ? 1 : 2 * r || 1; // the ring's top and bottom rows in full, the rows between only at their two ends
+        for (let i = ci - r; i <= ci + r; i += step) {
+          if (i < 0 || i >= n || !seen[j * n + i]) continue;
+          const d2 = (i - ci) * (i - ci) + dj * dj;
+          if (d2 < best) best = d2;
+        }
+      }
+    }
+    dist[q] = Math.sqrt(best);
   }
-  for (let i = 0; i < n; i++) {
-    for (let k = 0; k < n; k++) line[k] = f[k * n + i]!;
-    if (sqDist1d(line, src, n, v, z)) for (let k = 0; k < n; k++) f[k * n + i] = line[k]!;
-  }
+  return true;
 }
 
-// One line of sqDist2d, in place; false (and the line untouched) when it has no finite value.
-function sqDist1d(line: Float64Array, src: Float64Array, n: number, v: Int32Array, z: Float64Array): boolean {
+// Squared Euclidean distance transform in place (Felzenszwalb and Huttenlocher): f holds 0 at the sources and Infinity elsewhere, in cells.
+export function sqDist2d(f: Float64Array, n: number, src: Float64Array, v: Int32Array, z: Float64Array): void {
+  for (let j = 0; j < n; j++) sqDist1d(f, j * n, 1, n, src, v, z);
+  for (let i = 0; i < n; i++) sqDist1d(f, i, n, n, src, v, z);
+}
+
+// One line of sqDist2d (n values from f[base], step stride), in place; a line with no finite value is left untouched.
+function sqDist1d(f: Float64Array, base: number, stride: number, n: number, src: Float64Array, v: Int32Array, z: Float64Array): void {
   let m = -1;
-  for (let q = 0; q < n; q++) {
-    const fq = line[q]!;
+  for (let q = 0, at = base; q < n; q++, at += stride) {
+    const fq = f[at]!;
+    src[q] = fq; // the parabolas read the original values
     if (fq === Infinity) continue;
     if (m < 0) {
       m = 0;
@@ -150,22 +173,20 @@ function sqDist1d(line: Float64Array, src: Float64Array, n: number, v: Int32Arra
       z[1] = Infinity;
       continue;
     }
-    let sp = (fq + q * q - (line[v[m]!]! + v[m]! * v[m]!)) / (2 * q - 2 * v[m]!);
+    let sp = (fq + q * q - (src[v[m]!]! + v[m]! * v[m]!)) / (2 * q - 2 * v[m]!);
     while (sp <= z[m]!) {
       m--;
-      sp = (fq + q * q - (line[v[m]!]! + v[m]! * v[m]!)) / (2 * q - 2 * v[m]!);
+      sp = (fq + q * q - (src[v[m]!]! + v[m]! * v[m]!)) / (2 * q - 2 * v[m]!);
     }
     m++;
     v[m] = q;
     z[m] = sp;
     z[m + 1] = Infinity;
   }
-  if (m < 0) return false;
-  src.set(line); // the parabolas read the original values
+  if (m < 0) return;
   m = 0;
-  for (let q = 0; q < n; q++) {
+  for (let q = 0, at = base; q < n; q++, at += stride) {
     while (z[m + 1]! < q) m++;
-    line[q] = (q - v[m]!) ** 2 + src[v[m]!]!;
+    f[at] = (q - v[m]!) ** 2 + src[v[m]!]!;
   }
-  return true;
 }

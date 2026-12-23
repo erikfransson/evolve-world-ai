@@ -4,7 +4,7 @@ import { evalEnvs, evalSeedBase, foundersEnvs } from "../../src/typescript/src/s
 import { HELD_BASE } from "../../src/typescript/src/sim/rl/trainer.ts";
 import { TRANSFER_BASE } from "../../src/typescript/src/sim/rl/transfer.ts";
 import { VALIDATION_SEED_BASE, VALIDATION_TAG, foundersGen, validationEnvs } from "../../src/typescript/src/sim/rl/validationEnvs.ts";
-import { scoreEnvs } from "../../src/typescript/src/t11Bench.ts";
+import { scoreEnvs } from "../../src/typescript/src/rlScore.ts";
 
 describe("validation family", () => {
   it("draws the same env for the same index and different ones across indices", () => {
@@ -48,8 +48,8 @@ describe("validation family", () => {
     const l = randomLearner(v!.env, 7);
     const r = runEpisode(v!.env, l, VALIDATION_SEED_BASE, null, {});
     expect(r.seconds).toBeGreaterThan(0);
-    const [a] = await scoreEnvs([l], validationEnvs(1), 1, 1, null, {}, 0, VALIDATION_SEED_BASE);
-    const [b] = await scoreEnvs([l], validationEnvs(1), 1, 1, null, {}, 0, VALIDATION_SEED_BASE);
+    const [a] = await scoreEnvs([l], validationEnvs(1), 1, 1, null, {}, VALIDATION_SEED_BASE);
+    const [b] = await scoreEnvs([l], validationEnvs(1), 1, 1, null, {}, VALIDATION_SEED_BASE);
     expect(a).toEqual(b);
   }, 120_000);
 });

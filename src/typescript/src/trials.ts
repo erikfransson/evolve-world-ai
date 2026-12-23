@@ -1,5 +1,6 @@
 import { readyTerrainOf } from "./sim/terrain.ts";
 import "./base.css";
+import "./frame.css";
 import "./style.css";
 import { DEFAULT_CONFIG, itemCounts } from "./sim/config.ts";
 import type { SimConfig } from "./sim/config.ts";
@@ -19,7 +20,8 @@ import { drawScene } from "./ui/scene.ts";
 import { paintTerrainLegend, syncTerrainLegend, terrainLegendHtml } from "./ui/terrainLegend.ts";
 import type { ViewOptions } from "./ui/scene.ts";
 import { TRIALS_LOCKED, TRIALS_PRESETS, withTrialsPreset } from "./sim/presets.ts";
-import { initRunSession, renderRunControls } from "./ui/runSession.ts";
+import { initDock, initPopovers } from "./ui/dock.ts";
+import { initLockedPeek, initRunSession, renderRunControls, showRunState } from "./ui/runSession.ts";
 import { buildForm } from "./ui/settingsForm.ts";
 import { TRIALS_FORM } from "./ui/trialsForm.ts";
 import { TickClock } from "./ui/tickClock.ts";
@@ -44,12 +46,17 @@ const form = buildForm(settings, TRIALS_FORM);
 const { read: readConfig, fill: fillForm } = form;
 const legendCard = $("legendCard");
 const brainCard = $("brainCard");
+const fitnessCard = $("fitnessCard");
 const legendRest = $("legendRest");
 const legendRestText = $("legendRestText");
 const legendPoison = $("legendPoison");
 legendCard.querySelector("ul")!.insertAdjacentHTML("beforeend", terrainLegendHtml());
-initCard(legendCard, "evolve.card.legend", false);
-const brainPanel = initCard(brainCard, "evolve.card.brain", window.matchMedia("(max-width: 700px)").matches);
+initCard(legendCard, "evolve.card.legend", true);
+const dock = initDock(document.querySelector<HTMLElement>(".layout")!, "evolve.trials.dock");
+initPopovers();
+initLockedPeek();
+const timer = $("timer"); // the generation on screen and the age of its best creature
+const brainPanel = initCard(brainCard, "evolve.card.brain", false);
 const brainView = new BrainView($<HTMLCanvasElement>("brainView"));
 const replay = new Replay();
 const camera = new Camera(DEFAULT_CONFIG.world.width, DEFAULT_CONFIG.world.height, 1, 1);
@@ -57,10 +64,9 @@ camera.maxZoom = 8; // canvas pixels per world unit
 let cameraWorld = "";
 let lastFrameAt = 0;
 let preview: Episode | null = null; // idle-phase world built from the form, rebuilt on change only
-const fitnessCard = $("fitnessCard");
 const fitnessNote = $("fitnessNote");
 const watchLatestBtn = $<HTMLButtonElement>("watchLatest");
-initCard(fitnessCard, "evolve.card.fitness", window.matchMedia("(max-width: 700px)").matches);
+initCard(fitnessCard, "evolve.card.fitness", false);
 const history = new History();
 const graph = new FitnessGraph($<HTMLCanvasElement>("fitnessView"), requestPast);
 let watching: ReplaySource | null = null; // a picked past generation, looped until the newest is asked for again
@@ -83,6 +89,7 @@ const run: RunState = { phase: "idle", worker: null, config: DEFAULT_CONFIG, lat
 const view: ViewOptions = { showAll: true, showRays: true, pov: false };
 let replaySpeed = 4; // simulated seconds per real second
 const STEP_BUDGET_MS = 6; // replay stepping per frame, beyond it the replay runs slower than asked
+const ZOOM_STEP = 1.6;
 const clock = new TickClock(performance.now());
 const BRAIN_INTERVAL_MS = 25; // the brain panel is the costliest draw, so it refreshes about every second frame at 60 Hz, so about 30 Hz
 let lastBrainAt = 0;
@@ -95,14 +102,14 @@ function readView(): void {
   renderOverlays();
 }
 
-// Legend rows follow the view and run config, the cards appear once a replay exists.
+// Legend rows follow the view and run config. The legend, the timer and the cards of the run appear once a replay exists.
 function renderOverlays(): void {
   legendRest.hidden = !view.showAll;
   legendRestText.textContent = run.config.population.size > MAX_TRAJECTORIES + 1 ? `Top ${MAX_TRAJECTORIES} of the rest` : "Rest of generation";
   legendPoison.hidden = itemCounts(run.config).poison <= 0;
   syncTerrainLegend(run.config);
   paintTerrainLegend(readyTerrainOf(run.config));
-  legendCard.hidden = brainCard.hidden = fitnessCard.hidden = replay.best === null;
+  legendCard.hidden = timer.hidden = brainCard.hidden = fitnessCard.hidden = replay.best === null;
 }
 
 function rebuildPreview(): void {
@@ -116,6 +123,7 @@ function send(msg: InMessage): void {
 function renderControls(): void {
   const idle = run.phase === "idle";
   renderRunControls({ start: startBtn, pause: pauseBtn, reset: resetBtn, settings, form: setupForm }, run.phase);
+  showRunState(run.phase);
   skipBtn.disabled = saveBtn.disabled = run.latest === null;
   note.textContent = run.error ?? (!idle && run.latest === null ? "Computing generation 0..." : "");
 }
@@ -236,10 +244,18 @@ function start(): void {
   preview = null;
   clearHistory();
   run.phase = "running";
-  run.worker = new Worker(new URL("./worker/simWorker.ts", import.meta.url), { type: "module" });
-  run.worker.onmessage = onMessage;
+  const worker = new Worker(new URL("./worker/simWorker.ts", import.meta.url), { type: "module" });
+  run.worker = worker;
+  worker.onmessage = onMessage;
+  worker.onerror = (e) => { // an empty message means the script itself failed to load, e.g. after a deploy replaced it
+    if (worker !== run.worker) return;
+    reset();
+    run.error = `Run stopped: ${e.message || "the simulation script could not be loaded"}. Reload the page.`;
+    renderControls();
+  };
   run.lastMessageAt = performance.now();
   send({ type: "start", config: run.config, gentle: readGentle() });
+  dock.show("run");
   refresh();
 }
 
@@ -252,6 +268,7 @@ function reset(): void {
   clearHistory();
   run.config = readConfig();
   rebuildPreview();
+  dock.show("setup");
   refresh();
 }
 
@@ -262,11 +279,13 @@ function togglePause(): void {
   renderControls();
 }
 
-// Generation, how long the replayed creature has lived, and the longest life so far.
-function replayLabel(ticksAlive: number): string {
-  const elapsed = durationText(ticksAlive * run.config.dt);
-  const bestEver = run.latest ? ` · best ${durationText(run.latest.bestEver)}` : "";
-  return `Generation ${replay.generation} · ${elapsed}${bestEver}`;
+// The timer on the world, a few times a second.
+const TIMER_INTERVAL_MS = 100;
+let lastTimerAt = 0;
+function showTimer(now: number, ticksAlive: number): void {
+  if (now - lastTimerAt < TIMER_INTERVAL_MS) return;
+  lastTimerAt = now;
+  timer.textContent = `Generation ${replay.generation} · ${durationText(ticksAlive * run.config.dt)}`;
 }
 
 // The camera follows the canvas size and the world of the config on screen; a different world starts fitted.
@@ -297,8 +316,10 @@ function frame(now: number): void {
     clock.reset(now);
   }
   const best = replay.best;
-  if (best) drawScene(ctx, run.config, best, replay.others, view, replayLabel(best.state.ticksAlive), dpr, camera);
-  else if (preview) drawScene(ctx, run.config, preview, [], { showAll: false, showRays: true, pov: false }, "Preview", dpr, camera);
+  if (best) {
+    drawScene(ctx, run.config, best, replay.others, view, null, dpr, camera);
+    showTimer(now, best.state.ticksAlive);
+  } else if (preview) drawScene(ctx, run.config, preview, [], { showAll: false, showRays: true, pov: false }, null, dpr, camera);
   else drawScene(ctx, run.config, null, [], view, null, dpr, camera);
   if (best && brainPanel.isExpanded() && now - lastBrainAt >= BRAIN_INTERVAL_MS) {
     brainView.draw(best.brain, best.state.alive);
@@ -309,6 +330,9 @@ function frame(now: number): void {
 
 camera.attach(canvas);
 $("zoomFit").onclick = () => camera.animateToFit();
+const zoomBy = (factor: number): void => camera.animateTo(camera.goal.cx, camera.goal.cy, camera.goal.zoom * factor);
+$("zoomIn").onclick = () => zoomBy(ZOOM_STEP);
+$("zoomOut").onclick = () => zoomBy(1 / ZOOM_STEP);
 startBtn.onclick = start;
 resetBtn.onclick = reset;
 skipBtn.onclick = watchLatest;
@@ -317,7 +341,7 @@ watchLatestBtn.onclick = watchLatest;
 pauseBtn.onclick = togglePause;
 bindGentle($<HTMLInputElement>("gentle"), (gentle) => send({ type: "gentle", gentle }));
 for (const id of ["showAll", "rays", "pov"]) $(id).addEventListener("change", readView);
-document.querySelector(".seg")!.addEventListener("change", readView);
+$("speedSeg").addEventListener("change", readView);
 form.init(setupForm, (c) => {
   if (run.phase !== "idle") return;
   run.config = c;

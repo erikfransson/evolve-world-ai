@@ -184,7 +184,7 @@ export class WasmSenser {
     while (table && !sameBits(table.bits, bits)) table = table.next;
     if (!table) {
       const bytes = 16 * n;
-      table = { bits: bits.slice(), hash, next: this.tables.get(hash), ptr: this.bank.alloc(bytes), bytes, refs: 0 };
+      table = { bits: bits.slice(), hash, next: this.tables.get(hash), ptr: this.bank.tables.alloc(bytes), bytes, refs: 0 };
       this.tables.set(hash, table);
       const f64 = new Float64Array(this.bank.memory.buffer, table.ptr, 2 * n);
       for (let i = 0; i < n; i++) {
@@ -207,7 +207,7 @@ export class WasmSenser {
   private unref(table: OffsetTable): void {
     if (--table.refs > 0) return;
     this.unlink(table);
-    this.bank.free(table.ptr, table.bytes);
+    this.bank.tables.release(table.ptr, table.bytes);
   }
 
   private unlink(t: OffsetTable): void {
@@ -258,6 +258,7 @@ export class WasmSenser {
     let full = this.synced !== world || hide !== this.syncedHidden || !dirty || dirty.length > PATCH_MAX;
     if (!full && dirty!.length > 0) full = !this.patchCells(world, dirty!);
     if (full) {
+      this.synced = null; // set again only after the rows are written: a refused grow below leaves the cached addresses unused and the next call packs afresh
       this.syncedHidden = hide; // before the cells are counted and written
       let widest = 0;
       for (let row = 0; row < rows; row++) {

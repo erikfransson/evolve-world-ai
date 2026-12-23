@@ -1,20 +1,14 @@
 import type { Brain } from "../sim/brain.ts";
-import { SPECIES_COLORS } from "./speciesStyle.ts";
 import { EXTRA_INPUTS, FEAT_CREATURE, FEAT_FOOD, FEAT_POISON, INPUT_EXTRA_SHORT, OUTPUT_LABELS, OUTPUT_SIZE, RAY_FEATURE_LABELS } from "../sim/sensors.ts";
 import type { InputLayout } from "../sim/sensors.ts";
 import { fitCanvas } from "./canvas.ts";
-import { FOOD, LABEL, OTHER, POISON } from "./palette.ts";
+import { themeColors } from "./themeColors.ts";
+import type { ThemeColors } from "./themeColors.ts";
 import { clamp } from "../sim/mathUtil.ts";
 
-const POS_RGB = [255, 107, 107]; // red, positive
-const NEG_RGB = [78, 168, 255]; // blue, negative
-const NODE_BASE = "#153427";
-const NODE_EMPTY = "#0f241b"; // inputs at exactly 0 read as hollow
-const RING = "#2c5744";
-const TRACK = "rgba(44, 87, 68, 0.5)";
-const TEXT_COLOR = "#d6e4dc";
 const FEATURE_LETTERS: Record<string, string> = { closeness: "c", food: "f", poison: "p", wall: "w", creature: "o", "seen energy": "e" };
-const FEATURE_COLORS = [TEXT_COLOR, FOOD, POISON, LABEL, OTHER, OTHER];
+const FEATURE_COLORS = ["textSoft", "food", "poison", "label", "train", "train"] as const satisfies readonly (keyof ThemeColors)[];
+const SPECIES = ["prey", "predator"] as const; // the species flags, in the hues of SPECIES_COLORS
 // True when ray feature f of n is one of several species flags, labelled by a short upright word.
 const isSpeciesFlag = (f: number, n: number): boolean => n > FEATURE_COLORS.length && f >= 4 && f < n - 1;
 // Colour of a ray's row label from its inputs at k (features per ray): what it sees, a seen creature in its species'
@@ -22,15 +16,16 @@ const isSpeciesFlag = (f: number, n: number): boolean => n > FEATURE_COLORS.leng
 export function rayLabelColor(inputs: ArrayLike<number>, k: number, features: number): string {
   const food = inputs[k + FEAT_FOOD]!;
   const poison = inputs[k + FEAT_POISON]!;
+  const c = themeColors();
   let flag = -1;
   for (let f = FEAT_CREATURE; f < features - 1; f++) if (inputs[k + f]! > HIT_LEVEL && (flag < 0 || inputs[k + f]! > inputs[k + flag]!)) flag = f;
   if (flag >= 0) return featureColor(flag, features);
-  if (food > HIT_LEVEL || poison > HIT_LEVEL) return food >= poison ? FOOD : POISON;
-  return LABEL;
+  if (food > HIT_LEVEL || poison > HIT_LEVEL) return food >= poison ? c.food : c.poison;
+  return c.label;
 }
 
 // Colour of ray feature f of n: with one flag per species (n > 6), each flag in its species' colour.
-const featureColor = (f: number, n: number): string => (f < 4 || n <= FEATURE_COLORS.length ? FEATURE_COLORS[f]! : f === n - 1 ? OTHER : SPECIES_COLORS[f - 4] ?? OTHER);
+const featureColor = (f: number, n: number): string => themeColors()[f < 4 || n <= FEATURE_COLORS.length ? FEATURE_COLORS[f]! : f === n - 1 ? "train" : SPECIES[f - 4] ?? "train"];
 const HIT_LEVEL = 0.5;
 
 const NB = 6; // edge strength buckets per sign, drawn weakest first so strong edges end on top
@@ -40,12 +35,17 @@ const PEAK_DECAY = 0.985; // slow decay keeps the colour scale from flickering
 const PALETTE_STEPS = 16;
 
 const GRID_X = 38; // x of the first feature column
+const TALL_GRID_X = 47; // room for a whole word left of the rows of a tall layout
 const FEAT_DX = 12;
 const IN_RADIUS = 2.6;
 const ROW_MAX = 12;
 const HEADER_H = 15; // feature header band above the first ray row
 const SPECIES_WORD_H = 20; // extra header height for the species columns' upright words ("prey", "pred")
 const EXTRA_BELOW = 14; // E S L T labels and padding under the extras row
+const EXTRA_WORDS = ["energy", "speed", "side", "turn", "ground"]; // the extras' names when each has a row of its own, in the order of INPUT_EXTRA_LABELS
+const TALL_H = 240; // from this height the extras get a row each, if the rows then stay at least TALL_PITCH apart
+const TALL_PITCH = 9;
+const BLOCK_GAP = 5; // between the rays, the extras and the memory rows of a tall layout
 const MARGIN_Y = 6;
 const OUT_RADIUS = 8;
 const OUT_PITCH = 36;
@@ -55,38 +55,46 @@ const MEM_LETTER_H = 11; // band for the S and L letters above the memory target
 const MEM_OUT_PITCH = 10;
 const MEM_OUT_RADIUS = 3.4;
 const MEM_OUT_DX = 6; // short targets left of the output column, long ones right
-// Memory nodes per kind (0 short, 1 long): amber and violet tints for the base fill, ring and labels.
-const MEM_BASE = ["#33301a", "#27243f"];
-const MEM_RING = ["#a88a3c", "#7766b8"];
-const MEM_TEXT = ["#e9c46a", "#a99cf0"];
 const FONT_FAMILY = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 const ROW_FONT = `500 10px ${FONT_FAMILY}`;
 const SMALL_FONT = `9px ${FONT_FAMILY}`;
 const OUT_FONT = `600 15px ${FONT_FAMILY}`;
 const DEAD_FONT = `600 16px ${FONT_FAMILY}`;
 
-const rgba = (c: number[], a: number): string => `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a.toFixed(3)})`;
+// "#rrggbb" with an alpha from 0 to 1.
+const withAlpha = (hex: string, a: number): string => hex + Math.round(a * 255).toString(16).padStart(2, "0");
 
-// Activation overlay by |a|, per sign (0 negative, 1 positive), index = round(|a| * steps).
-const HUE_FILL: string[][] = [[], []];
-for (let sign = 0; sign < 2; sign++) {
-  for (let k = 0; k <= PALETTE_STEPS; k++) HUE_FILL[sign]!.push(rgba(sign === 0 ? NEG_RGB : POS_RGB, (k / PALETTE_STEPS) ** 0.7));
-}
-const HUE_RING = [rgba(NEG_RGB, 0.9), rgba(POS_RGB, 0.9)];
-const HUE_SOLID = [rgba(NEG_RGB, 1), rgba(POS_RGB, 1)];
+const EDGE_WIDTH = Array.from({ length: NB }, (_, b) => 0.6 + (1.6 * (b + 0.5)) / NB);
 
-// Edge style per (sign, bucket), index sign * NB + b.
-const EDGE_STYLE: string[] = [];
-const EDGE_WIDTH: number[] = [];
-const EDGE_GLOW = [rgba(NEG_RGB, 0.55), rgba(POS_RGB, 0.55)];
-for (let sign = 0; sign < 2; sign++) {
-  const rgb = sign === 0 ? NEG_RGB : POS_RGB;
-  for (let b = 0; b < NB; b++) {
-    const u = (b + 0.5) / NB;
-    EDGE_STYLE.push(rgba(rgb, 0.12 + 0.78 * u ** 1.3));
-    if (sign === 0) EDGE_WIDTH.push(0.6 + 1.6 * u);
-  }
+// The view's colours. Pairs are indexed by sign (0 negative, 1 positive) or by memory kind (0 short, 1 long).
+interface Style {
+  colors: ThemeColors;
+  sign: readonly [string, string];
+  fill: readonly string[][]; // activation overlay per sign, index = round(|a| * PALETTE_STEPS)
+  ring: readonly string[];
+  glow: readonly string[];
+  edge: readonly string[]; // index sign * NB + strength bucket
+  memNode: readonly [string, string];
+  memRing: readonly [string, string];
+  memText: readonly [string, string];
 }
+
+function makeStyle(colors: ThemeColors): Style {
+  const sign = [colors.negative, colors.positive] as const;
+  return {
+    colors,
+    sign,
+    fill: sign.map((hex) => Array.from({ length: PALETTE_STEPS + 1 }, (_, k) => withAlpha(hex, (k / PALETTE_STEPS) ** 0.7))),
+    ring: sign.map((hex) => withAlpha(hex, 0.9)),
+    glow: sign.map((hex) => withAlpha(hex, 0.55)),
+    edge: sign.flatMap((hex) => Array.from({ length: NB }, (_, b) => withAlpha(hex, 0.12 + 0.78 * ((b + 0.5) / NB) ** 1.3))),
+    memNode: [colors.shortNode, colors.longNode],
+    memRing: [colors.shortRing, colors.longRing],
+    memText: [colors.shortText, colors.longText],
+  };
+}
+
+let sharedStyle: Style | null = null; // the tables are built once, for all views
 
 export interface Layout {
   sizes: readonly number[];
@@ -100,6 +108,8 @@ export interface Layout {
   rays: number;
   headerY: number;
   extraLabelY: number;
+  gridX: number; // x of the first feature column
+  extraRows: boolean; // the extras have a row and a word each, instead of one row with letters under it
   outLabelX: number;
   memoryShort: number;
   memoryAt: number; // input index of the first memory unit
@@ -112,7 +122,7 @@ export interface Layout {
 const memoryKind = (k: number, memoryShort: number): number => (k < memoryShort ? 0 : 1);
 
 // The input layer is drawn as one row per ray with one column per ray feature, a row of the extra inputs,
-// then rows of short and of long memory units. Outputs: turn and thrust, with the memory targets in two short columns below.
+// or in a tall view five rows with a word each, then rows of short and of long memory units. Outputs: turn and thrust, with the memory targets in two short columns below.
 // memoryShort defaults to the larger half of the memory units, as memoryUnits splits them.
 export function buildLayout(ctx: CanvasRenderingContext2D, sizes: readonly number[], features: number, w: number, h: number, memoryShort?: number): Layout {
   const nIn = sizes[0]!;
@@ -127,9 +137,12 @@ export function buildLayout(ctx: CanvasRenderingContext2D, sizes: readonly numbe
   const memRows = shortRows + Math.ceil(long / perRow);
   const memBelow = memRows > 0 ? MEM_GAP + IN_RADIUS : 0;
   const headerH = HEADER_H + (features > FEATURE_COLORS.length ? SPECIES_WORD_H : 0);
-  const pitch = clamp((h - 2 * MARGIN_Y - headerH - EXTRA_BELOW - 4 - memBelow) / (rays + 1 + Math.max(0, memRows - 1)), 1, ROW_MAX);
-  const extraGap = pitch + 4;
-  const blockH = headerH + (rays - 1) * pitch + extraGap + EXTRA_BELOW + (memRows > 0 ? MEM_GAP + (memRows - 1) * pitch + IN_RADIUS : 0);
+  const tallPitch = Math.min(ROW_MAX, (h - 2 * MARGIN_Y - headerH - 2 * BLOCK_GAP - 2 * IN_RADIUS) / Math.max(1, rays + EXTRA_INPUTS + memRows - 1));
+  const extraRows = h >= TALL_H && tallPitch >= TALL_PITCH;
+  const pitch = extraRows ? tallPitch : clamp((h - 2 * MARGIN_Y - headerH - EXTRA_BELOW - 4 - memBelow) / (rays + 1 + Math.max(0, memRows - 1)), 1, ROW_MAX);
+  const gridX = extraRows ? TALL_GRID_X : GRID_X;
+  const extraGap = pitch + (extraRows ? BLOCK_GAP : 4);
+  const blockH = extraRows ? headerH + (rays + EXTRA_INPUTS + memRows - 1) * pitch + (memRows > 0 ? 2 : 1) * BLOCK_GAP + IN_RADIUS : headerH + (rays - 1) * pitch + extraGap + EXTRA_BELOW + (memRows > 0 ? MEM_GAP + (memRows - 1) * pitch + IN_RADIUS : 0);
   const top = (h - blockH) / 2;
   const row0 = top + headerH;
 
@@ -141,22 +154,22 @@ export function buildLayout(ctx: CanvasRenderingContext2D, sizes: readonly numbe
   const yIn = new Float32Array(nIn);
   for (let r = 0; r < rays; r++) {
     for (let f = 0; f < features; f++) {
-      xIn[r * features + f] = GRID_X + f * FEAT_DX;
+      xIn[r * features + f] = gridX + f * FEAT_DX;
       yIn[r * features + f] = row0 + r * pitch;
     }
   }
   const yExtra = row0 + (rays - 1) * pitch + extraGap;
   for (let k = 0; k < EXTRA_INPUTS; k++) {
-    xIn[rays * features + k] = GRID_X + (perRow - EXTRA_INPUTS + k) * FEAT_DX;
-    yIn[rays * features + k] = yExtra;
+    xIn[rays * features + k] = gridX + (extraRows ? 0 : perRow - EXTRA_INPUTS + k) * FEAT_DX;
+    yIn[rays * features + k] = yExtra + (extraRows ? k * pitch : 0);
   }
   const memoryRows: Layout["memoryRows"] = [];
-  const yMem0 = yExtra + EXTRA_BELOW + MEM_GAP;
+  const yMem0 = extraRows ? yExtra + EXTRA_INPUTS * pitch + BLOCK_GAP : yExtra + EXTRA_BELOW + MEM_GAP;
   for (let row = 0; row < memRows; row++) memoryRows.push({ y: yMem0 + row * pitch, long: row >= shortRows });
   for (let k = 0; k < memory; k++) {
     const long = memoryKind(k, short) === 1;
     const idx = long ? k - short : k;
-    xIn[memoryAt + k] = GRID_X + (idx % perRow) * FEAT_DX;
+    xIn[memoryAt + k] = gridX + (idx % perRow) * FEAT_DX;
     yIn[memoryAt + k] = yMem0 + ((long ? shortRows : 0) + Math.floor(idx / perRow)) * pitch;
   }
   xs.push(xIn);
@@ -168,7 +181,7 @@ export function buildLayout(ctx: CanvasRenderingContext2D, sizes: readonly numbe
   for (const l of OUTPUT_LABELS) labelW = Math.max(labelW, ctx.measureText(l).width);
   const outLabelX = w - 8 - labelW;
   const outX = outLabelX - 6 - GAUGE_GAP - 1 - OUT_RADIUS;
-  const gridRight = GRID_X + (perRow - 1) * FEAT_DX;
+  const gridRight = gridX + (perRow - 1) * FEAT_DX;
 
   for (let c = 1; c < cols - 1; c++) {
     const n = sizes[c]!;
@@ -203,7 +216,7 @@ export function buildLayout(ctx: CanvasRenderingContext2D, sizes: readonly numbe
   ys.push(yOut);
   radius[cols - 1] = OUT_RADIUS;
   return {
-    sizes: sizes.slice(), features, w, h, xs, ys, radius, pitch, rays, headerY: top + 3 + headerH - HEADER_H, extraLabelY: yExtra + IN_RADIUS + 7, outLabelX,
+    sizes: sizes.slice(), features, w, h, xs, ys, radius, pitch, rays, headerY: top + 3 + headerH - HEADER_H, extraLabelY: yExtra + IN_RADIUS + 7, gridX, extraRows, outLabelX,
     memoryShort: short, memoryAt, memoryRows, memoryOutY: yOut[1] + OUT_RADIUS + GAUGE_GAP + MEM_LETTER_H / 2 - 1,
   };
 }
@@ -226,6 +239,7 @@ export class BrainView {
   private codes = new Uint8Array(0);
   private readonly codeCounts = new Uint32Array(2 * NB + 1);
   private peak = PEAK_FLOOR;
+  private readonly style = (sharedStyle ??= makeStyle(themeColors()));
 
   zoom = 1; // draws the layout made for a canvas this many times smaller, scaled up: a big canvas then shows a big network, not a small one in the middle
 
@@ -309,19 +323,19 @@ export class BrainView {
   }
 
   private drawEdges(sizes: readonly number[], { xs, ys }: Layout): void {
-    const { ctx, codes, codeCounts } = this;
+    const { ctx, codes, codeCounts, style } = this;
     const layers = sizes.length - 1;
     ctx.lineCap = "round";
-    ctx.globalCompositeOperation = "lighter";
+    ctx.globalCompositeOperation = "lighter"; // crossing edges add up to light
     for (let b = 0; b < NB; b++) {
       for (let sign = 0; sign < 2; sign++) {
         const code = 1 + sign * NB + b;
         if (codeCounts[code] === 0) continue;
-        ctx.strokeStyle = EDGE_STYLE[sign * NB + b]!;
+        ctx.strokeStyle = style.edge[sign * NB + b]!;
         ctx.lineWidth = EDGE_WIDTH[b]!;
         if (b === NB - 1) {
           ctx.shadowBlur = 5;
-          ctx.shadowColor = EDGE_GLOW[sign]!;
+          ctx.shadowColor = style.glow[sign]!;
         }
         ctx.beginPath();
         let k = 0;
@@ -350,7 +364,8 @@ export class BrainView {
 
   // Memory nodes keep their tinted base and ring; activity fills every node alike.
   private drawNodes({ xs, ys, radius, memoryAt, memoryShort }: Layout, acts: readonly Float32Array[]): void {
-    const ctx = this.ctx;
+    const { ctx, style } = this;
+    const { node, nodeEmpty, ring } = style.colors;
     ctx.lineWidth = 1;
     const last = ys.length - 1;
     for (let c = 0; c < ys.length; c++) {
@@ -366,14 +381,14 @@ export class BrainView {
         const kind = i < firstMemory ? -1 : memoryKind(i - firstMemory, memoryShort);
         ctx.beginPath();
         ctx.arc(x[i]!, y[i]!, kind >= 0 && c === last ? MEM_OUT_RADIUS : radius[c]!, 0, Math.PI * 2);
-        ctx.fillStyle = kind >= 0 ? MEM_BASE[kind]! : c === 0 && a === 0 ? NODE_EMPTY : NODE_BASE;
+        ctx.fillStyle = kind >= 0 ? style.memNode[kind]! : c === 0 && a === 0 ? nodeEmpty : node;
         ctx.fill();
         const step = Math.round(mag * PALETTE_STEPS);
         if (step > 0) {
-          ctx.fillStyle = HUE_FILL[sign]![step]!;
+          ctx.fillStyle = style.fill[sign]![step]!;
           ctx.fill();
         }
-        ctx.strokeStyle = kind >= 0 ? MEM_RING[kind]! : mag > 0.5 ? HUE_RING[sign]! : RING;
+        ctx.strokeStyle = kind >= 0 ? style.memRing[kind]! : mag > 0.5 ? style.ring[sign]! : ring;
         ctx.stroke();
       }
     }
@@ -390,22 +405,23 @@ export class BrainView {
     for (let i = 0; i < act.length && i < OUTPUT_SIZE; i++) {
       const x = xs[c]![i]!;
       const y = ys[c]![i]!;
-      ctx.strokeStyle = TRACK;
+      ctx.strokeStyle = this.style.colors.track;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.stroke();
       const v = act[i]!;
       const a = v < -1 ? -1 : v > 1 ? 1 : v;
       if (Math.abs(a) < 0.02) continue;
-      ctx.strokeStyle = HUE_SOLID[a < 0 ? 0 : 1]!;
+      ctx.strokeStyle = this.style.sign[a < 0 ? 0 : 1]!;
       ctx.beginPath();
       ctx.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + a * Math.PI, a < 0);
       ctx.stroke();
     }
   }
 
-  private drawLabels({ xs, ys, pitch, rays, features, headerY, extraLabelY, outLabelX, memoryRows, memoryShort, memoryOutY }: Layout, labels: readonly string[], acts: readonly Float32Array[]): void {
-    const ctx = this.ctx;
+  private drawLabels({ xs, ys, pitch, rays, features, headerY, extraLabelY, gridX, extraRows, outLabelX, memoryRows, memoryShort, memoryOutY }: Layout, labels: readonly string[], acts: readonly Float32Array[]): void {
+    const { ctx, style } = this;
+    const { label, textSoft } = style.colors;
     const last = ys.length - 1;
     const yIn = ys[0]!;
     const xIn = xs[0]!;
@@ -419,25 +435,25 @@ export class BrainView {
       if (isSpeciesFlag(f, features)) {
         // Species share initials ("Prey", "Predator"), so their columns get a short word, written upward.
         ctx.save();
-        ctx.translate(GRID_X + f * FEAT_DX, headerY + 4);
+        ctx.translate(gridX + f * FEAT_DX, headerY + 4);
         ctx.rotate(-Math.PI / 2);
         ctx.textAlign = "left";
         ctx.fillText(labels[f]!.slice(0, 4).toLowerCase(), 0, 0);
         ctx.restore();
-      } else ctx.fillText(FEATURE_LETTERS[labels[f]!] ?? labels[f]![0]!, GRID_X + f * FEAT_DX, headerY);
+      } else ctx.fillText(FEATURE_LETTERS[labels[f]!] ?? labels[f]![0]!, gridX + f * FEAT_DX, headerY);
     }
-    ctx.fillStyle = LABEL;
-    for (let k = 0; k < EXTRA_INPUTS; k++) ctx.fillText(INPUT_EXTRA_SHORT[k]!, xIn[rays * features + k]!, extraLabelY);
+    ctx.fillStyle = label;
+    if (!extraRows) for (let k = 0; k < EXTRA_INPUTS; k++) ctx.fillText(INPUT_EXTRA_SHORT[k]!, xIn[rays * features + k]!, extraLabelY);
 
     // Ray rows light up green for food and magenta for poison, read from the input features.
     ctx.font = ROW_FONT;
     ctx.textAlign = "right";
-    const lx = GRID_X - IN_RADIUS - 5;
+    const lx = gridX - IN_RADIUS - 5;
     const every = pitch >= 9;
     for (let r = 0; r < rays; r++) {
       const k = r * features;
       const color = rayLabelColor(inAct, k, features);
-      const hit = color !== LABEL;
+      const hit = color !== label;
       if (every || r % 2 === 0) {
         ctx.fillStyle = color;
         ctx.fillText(`R${r + 1}`, lx, yIn[k]!);
@@ -447,16 +463,21 @@ export class BrainView {
       }
     }
 
+    if (extraRows) {
+      ctx.fillStyle = label;
+      for (let k = 0; k < EXTRA_INPUTS; k++) ctx.fillText(EXTRA_WORDS[k]!, lx, yIn[rays * features + k]!);
+    }
+
     // Memory input rows in their tints; the extras already use S and L.
     for (let r = 0; r < memoryRows.length; r++) {
       const row = memoryRows[r]!;
       if (r > 0 && memoryRows[r - 1]!.long === row.long) continue; // one label per kind
-      ctx.fillStyle = MEM_TEXT[row.long ? 1 : 0]!;
+      ctx.fillStyle = style.memText[row.long ? 1 : 0]!;
       ctx.fillText(row.long ? "long" : "short", lx, row.y);
     }
 
     ctx.textAlign = "left";
-    ctx.fillStyle = TEXT_COLOR;
+    ctx.fillStyle = textSoft;
     ctx.font = OUT_FONT;
     const yOut = ys[last]!;
     for (let k = 0; k < yOut.length && k < OUTPUT_LABELS.length; k++) ctx.fillText(OUTPUT_LABELS[k]!, outLabelX, yOut[k]!);
@@ -468,15 +489,15 @@ export class BrainView {
       ctx.font = SMALL_FONT;
       ctx.textAlign = "center";
       if (memoryShort > 0) {
-        ctx.fillStyle = MEM_TEXT[0]!;
+        ctx.fillStyle = style.memText[0]!;
         ctx.fillText("S", outX - MEM_OUT_DX, memoryOutY);
       }
       if (memory > memoryShort) {
-        ctx.fillStyle = MEM_TEXT[1]!;
+        ctx.fillStyle = style.memText[1]!;
         ctx.fillText("L", outX + MEM_OUT_DX, memoryOutY);
       }
       ctx.textAlign = "left";
-      ctx.fillStyle = LABEL;
+      ctx.fillStyle = label;
       ctx.font = ROW_FONT;
       let deepest = 0;
       for (let k = OUTPUT_SIZE; k < yOut.length; k++) deepest = Math.max(deepest, yOut[k]!);
@@ -488,17 +509,17 @@ export class BrainView {
   private drawKey(cssW: number, cssH: number): void {
     const ctx = this.ctx;
     const y = cssH - 8;
-    const items = [["\u2212", NEG_RGB], ["+", POS_RGB]] as const;
+    const items = [["\u2212", this.style.sign[0]], ["+", this.style.sign[1]]] as const;
     ctx.font = SMALL_FONT;
     ctx.textAlign = "right";
     ctx.lineWidth = 2;
     ctx.lineCap = "round";
     let x = cssW - 8;
-    for (const [text, rgb] of items) {
-      ctx.fillStyle = LABEL;
+    for (const [text, color] of items) {
+      ctx.fillStyle = this.style.colors.label;
       ctx.fillText(text, x, y);
       const sx = x - ctx.measureText(text).width - 3;
-      ctx.strokeStyle = rgba(rgb, 1);
+      ctx.strokeStyle = color;
       ctx.beginPath();
       ctx.moveTo(sx - 9, y);
       ctx.lineTo(sx, y);
@@ -513,11 +534,11 @@ export class BrainView {
     ctx.font = DEAD_FONT;
     ctx.textAlign = "center";
     const tw = ctx.measureText("dead").width;
-    ctx.fillStyle = "rgba(8, 20, 15, 0.8)";
+    ctx.fillStyle = this.style.colors.plate;
     ctx.beginPath();
     ctx.roundRect(cssW / 2 - tw / 2 - 10, cssH / 2 - 14, tw + 20, 28, 8);
     ctx.fill();
-    ctx.fillStyle = "#d6e4dc";
+    ctx.fillStyle = this.style.colors.textSoft;
     ctx.fillText("dead", cssW / 2, cssH / 2 + 1);
   }
 }

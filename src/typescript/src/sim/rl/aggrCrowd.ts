@@ -4,7 +4,7 @@ import { speciesList } from "../species.ts";
 import type { CreatureState } from "../types.ts";
 import { SenseKernels } from "../wasm/senseKernels.ts";
 import { ci95, pooledExcess } from "./aggrProbe.ts";
-import type { Ci } from "./aggrProbe.ts";
+import type { Ci } from "./transfer.ts";
 import type { Learner } from "./env.ts";
 import { LIVE_RULES, configFor, draw, placeGroups, startEnergy } from "./selfplayWorlds.ts";
 

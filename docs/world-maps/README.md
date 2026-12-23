@@ -11,9 +11,9 @@ The Inland Sea and The Six Realms are built; files are dated and numbered by dra
 | `2026-10-12-draft3-notes.md`           | Region tables, expected behaviours, engine plan, size trade-off        |
 | `tools/`                               | Generator (`gen.mjs`, `specs.mjs`), renderer (`render.js`) and layer specs (`map-F*.json`) |
 
-Chosen and built for the live server: The Inland Sea, scaled to 30000 x 18750 (detail as at 40000 wide) into `src/typescript/src/sim/maps/inlandSea.ts` by `tools/to-engine.mjs`.
+Built first, now an Ecosystem preset: The Inland Sea, scaled to 50000 x 31250 (detail as at 40000 wide) into `src/typescript/src/sim/maps/inlandSea.ts` by `tools/to-engine.mjs`.
 
-The Six Realms (`clock`, 60000 x 37500) is the Live World map since the clock-map branch: generator `tools/clock.mjs` writes `src/typescript/src/sim/maps/clock.ts` (7353 rock discs, 103 layers); log in `docs/clock-map-notes.md`.
+The Six Realms (`clock`, 60000 x 37500) is the Live World map since the clock-map branch: generator `src/typescript/scripts/maps/clock.mjs` writes `src/typescript/src/sim/maps/clock.ts`; log in `docs/clock-map-notes.md`.
 Six outer realms on a ring around a hub, joined by thin trails (food 0.5) rim to rim; each realm has a hue and a looks-only paint wash.
 
 | Realm  | Hue | Founder        |

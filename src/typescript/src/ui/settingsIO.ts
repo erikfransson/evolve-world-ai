@@ -218,8 +218,8 @@ export function initSettingsIO<M extends Mode>(o: IOOptions<M>): SettingsIO {
   const io = document.createElement("div");
   io.className = "io";
   io.innerHTML =
-    '<button id="copySettings" class="mini" type="button" title="Copy the settings as JSON" aria-live="polite"><span aria-hidden="true">⧉</span> <span class="mini-text">Copy</span></button>' +
-    '<button id="pasteSettings" class="mini" type="button" title="Paste settings from JSON"><span aria-hidden="true">⎘</span> <span class="mini-text">Paste</span></button>';
+    '<button id="copySettings" class="mini" type="button" title="Copy the settings as JSON" aria-live="polite"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" /></svg><span class="mini-text">Copy</span></button>' +
+    '<button id="pasteSettings" class="mini" type="button" title="Paste settings from JSON"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5h-2v10h9v-10h-2M5.5 2h5v3h-5z" /></svg><span class="mini-text">Paste</span></button>';
   o.form.querySelector(".group-head h2")!.after(io);
   const copy = io.querySelector<HTMLButtonElement>("#copySettings")!;
   const paste = io.querySelector<HTMLButtonElement>("#pasteSettings")!;

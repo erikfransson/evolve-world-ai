@@ -6,7 +6,7 @@ import { FEAT_CREATURE, energySignal, inputLayout, rayFeatureCount } from "../..
 import { SenseKernels } from "../../src/typescript/src/sim/wasm/senseKernels.ts";
 import { charger } from "../../src/typescript/src/sim/rl/env.ts";
 import { configFor, draw } from "../../src/typescript/src/sim/rl/selfplayWorlds.ts";
-import { AGGR_DEFAULTS, FULL, LOW, SCRIPTS, SCRIPT_PLAN, aggrMetrics, emptyRow, probeConfig, runProbe, tallyHit } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
+import { AGGR_DEFAULTS, FULL, LOW, SCRIPTS, SCRIPT_PLAN, aggrMetrics, emptyRow, probeConfig, runProbe, tallyHit, ci95 } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
 import type { AggrRow } from "../../src/typescript/src/sim/rl/aggrProbe.ts";
 import { testRng } from "./helpers.ts";
 
@@ -128,5 +128,14 @@ describe("probe known answers (live rules, 12 seeds)", () => {
     expect(Math.abs(m.selectivity.mean)).toBeLessThan(0.15);
     expect(m.selectivity.hi).toBeGreaterThan(-0.05);
     expect(Math.abs(m.approach.mean)).toBeLessThan(0.1);
+  });
+});
+
+describe("ci95", () => {
+  it("uses the t quantile past 30 degrees of freedom too, not the normal 1.96", () => {
+    const x = Array.from({ length: 64 }, (_, i) => i % 2); // mean 0.5, sd sqrt(16 / 63)
+    const { lo, hi } = ci95(x);
+    expect(((hi - lo) / 2) * Math.sqrt(64) / Math.sqrt(16 / 63)).toBeCloseTo(1.998, 2); // t at 63 degrees of freedom
+    expect(ci95([])).toEqual({ mean: NaN, lo: NaN, hi: NaN, n: 0 });
   });
 });

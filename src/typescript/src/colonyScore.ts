@@ -12,22 +12,12 @@ import { loadFounders } from "../../../server/src/founders.ts";
 import type { SeedFounder } from "../../../server/src/founders.ts";
 import type { EcoConfig } from "./sim/ecoConfig.ts";
 import { Ecosystem } from "./sim/ecosystem.ts";
+import { createRng } from "./sim/rng.ts";
 import type { BodyPlan } from "./sim/sensors.ts";
 import { fail, strictArgs } from "./cliArgs.ts";
 
 const NO_MAP = ""; // world.map of a plain world (DEFAULT config)
 const RAID_RADIUS = 300, RAID_WALL = 1000; // the raiders' cluster radius and its centre's least distance to the walls
-
-export function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 export interface ColonyParams { size: number; food: number; poison: number; foodRegrow: number; poisonRegrow: number; mud?: number; firm?: number } // mud, firm: world.slowDensity and fastDensity (half and 175% speed ground), 0 when left out
 // What one creature is inserted with: a founder, or a pool member (an evolved creature from saveCreatures.ts).
@@ -139,7 +129,7 @@ export function defenderTraits(eco: Ecosystem, lineage: Lineages): Traits {
 export function runSeed(p: ColonyParams, c: Colony, seed: number, minutes: number, every: number, warmup = 0, immigrate = 0, traits = false): { seed: number; samples: Sample[]; share: number; extinct: boolean } {
   const config = colonyConfig(p, seed);
   const eco = new Ecosystem(config, null);
-  const rng = mulberry32(seed), lineage: Lineages = new Map();
+  const rng = createRng(seed).next, lineage: Lineages = new Map();
   seedDefenders(eco, c, rng, lineage);
   const minute = (m: number) => Math.round((m * 60) / config.dt);
   while (eco.tick < minute(warmup) && !eco.extinct) eco.step();

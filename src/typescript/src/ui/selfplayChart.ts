@@ -1,6 +1,6 @@
 import { fitCanvas, graphFont } from "./canvas.ts";
-import { LABEL, OTHER } from "./palette.ts";
-import { HELD_COLOR, niceTicks, smooth, thin, tickLabel } from "./rewardGraph.ts";
+import { niceTicks, smooth, thin, tickLabel } from "./rewardGraph.ts";
+import { themeColors } from "./themeColors.ts";
 
 // Line charts of the Self-play tab: one measure over rounds, as its training curve (faint raw values under a bold trend) and, where the
 // held-out check measures the same thing, its checks as green dots joined by a line, with the start creature's value as a dashed baseline.
@@ -16,14 +16,12 @@ export interface CurveData {
   floor?: number; // the lowest the y axis may start at, for measures that cannot be negative
 }
 
-const GRID = "rgba(143, 174, 159, 0.15)";
-const PANEL = "rgba(3, 12, 9, 0.35)";
-const BASE = "rgba(230, 244, 234, 0.55)";
 const TREND_MAX = 60; // trailing average window, in rounds
 const DOTS_MAX = 60; // more checks than this are drawn as a line only
 
 export function drawChart(ctx: CanvasRenderingContext2D, d: CurveData, cssW: number, cssH: number): void {
   ctx.clearRect(0, 0, cssW, cssH);
+  const c = themeColors();
   const font = graphFont();
   const fontPx = parseFloat(font);
   ctx.font = font;
@@ -41,14 +39,14 @@ export function drawChart(ctx: CanvasRenderingContext2D, d: CurveData, cssW: num
   const px = (i: number): number => x0 + (i / last) * w;
   const py = (v: number): number => top + h - ((v - yt.lo) / (yt.hi - yt.lo)) * h;
 
-  ctx.fillStyle = PANEL;
+  ctx.fillStyle = c.plot;
   ctx.fillRect(x0, top, w, h);
   ctx.lineWidth = 1;
-  ctx.strokeStyle = GRID;
+  ctx.strokeStyle = c.grid;
   ctx.beginPath();
   for (const v of yt.ticks) (ctx.moveTo(x0, py(v)), ctx.lineTo(x0 + w, py(v)));
   ctx.stroke();
-  ctx.fillStyle = LABEL;
+  ctx.fillStyle = c.label;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   for (const v of yt.ticks) ctx.fillText(tickLabel(v, yt.step), x0 - 5, py(v));
@@ -73,7 +71,7 @@ export function drawChart(ctx: CanvasRenderingContext2D, d: CurveData, cssW: num
   const maxPts = Math.max(2, Math.floor(w));
   if (d.held.length) {
     ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = BASE;
+    ctx.strokeStyle = c.baseline;
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(x0, py(d.held[0]!.v));
@@ -82,7 +80,7 @@ export function drawChart(ctx: CanvasRenderingContext2D, d: CurveData, cssW: num
     ctx.setLineDash([]);
   }
   ctx.globalAlpha = 0.35;
-  ctx.strokeStyle = OTHER;
+  ctx.strokeStyle = c.train;
   ctx.lineWidth = 1;
   path(thin(d.train, maxPts));
   ctx.stroke();
@@ -91,12 +89,12 @@ export function drawChart(ctx: CanvasRenderingContext2D, d: CurveData, cssW: num
   path(thin(trend, maxPts));
   ctx.stroke();
   if (d.held.length) {
-    ctx.strokeStyle = HELD_COLOR;
+    ctx.strokeStyle = c.best;
     ctx.lineWidth = 2;
     path(d.held);
     ctx.stroke();
     if (d.held.length <= DOTS_MAX) {
-      ctx.fillStyle = HELD_COLOR;
+      ctx.fillStyle = c.best;
       for (const p of d.held) (ctx.beginPath(), ctx.arc(px(p.iter), py(p.v), 3, 0, 2 * Math.PI), ctx.fill());
     }
   }

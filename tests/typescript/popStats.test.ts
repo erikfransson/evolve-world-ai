@@ -166,7 +166,7 @@ describe("leader panel", () => {
     expect(text()).toContain("Longest-lived");
     expect(document.querySelectorAll(".lead-cell svg").length).toBe(1);
     document.querySelector<HTMLInputElement>('input[value="1"]')!.click();
-    expect(text()).toContain("Most prey eaten");
+    expect(text()).toContain("Most kills");
     expect(text()).not.toContain("Longest-lived");
   });
 });

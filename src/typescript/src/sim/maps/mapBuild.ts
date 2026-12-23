@@ -1,10 +1,11 @@
-import { insidePolygon, marchingSquares, simplifyClosed } from "../../geom/contour.ts";
+import { marchingSquares, simplifyClosed } from "../../geom/contour.ts";
 import { CUBIC_FADE, GROUND_PAD, GroundField, hash, oneKindPerNode, valueNoise as noise } from "../groundField.ts";
 import { createRng } from "../rng.ts";
 import { discsBlocked, MapWeights, SHARE_UNIT, WEIGHT_UNIT } from "./weights.ts";
 import type { Disc } from "./weights.ts";
 import { MAX_MAP_DISC_R, MAX_MAP_DISCS } from "./mapParts.ts";
 import { fillUnreachable } from "./fillUnreachable.ts";
+import { SegmentIndex } from "./segmentIndex.ts";
 
 // Builds the ground, the food and poison weights and the rock of a hand-designed map (docs/world-maps/) from its spec. Port of the draft generator
 // docs/world-maps/tools/gen.mjs, evaluated on the nodes of the ground raster. The result depends on the spec alone, so every thread builds the same map.
@@ -118,13 +119,19 @@ export interface BuiltMap {
   ground: GroundField;
   weights: MapWeights;
   rock: Disc[];
-  stats: { rockDiscs: number; massifDiscs: number; stones: number; mud: number; firm: number; rockShare: number };
+  stats?: { rockDiscs: number; massifDiscs: number; stones: number; mud: number; firm: number; rockShare: number }; // the builder's own counts; missing on a map seeded from a file (server/src/shippedMap.ts)
 }
 
 // Bump when a change here alters any built map: saves record it with the spec (mapVersion), and maps.test.ts pins the built data to catch a missed bump.
 export const MAP_BUILD = 2; // 2: stones keep out of every rock layer's passes
 
 const LIMITS = { layers: 160, points: 64, discs: MAX_MAP_DISCS, area: 2.5e9 }; // of a spec, and the world area it may cover
+// Bounds that make the build's shortcuts safe (checkSpec): warp, rough, feather, band and edge in [0, LENGTH] (shipped maps reach 3600), scale and fineScale in [SCALE_MIN, SCALE_MAX]
+// (shipped 0.74 to 1), shape points and widths within COORD (a world is at most 5e6 across). Inside them a box margin is above 50, the noise arguments are finite and OUTSIDE is above half any feather.
+const LENGTH = 1e5;
+const SCALE_MIN = 1e-2;
+const SCALE_MAX = 1e2;
+const COORD = 1e7;
 
 const valueNoise = (x: number, y: number, s: number): number => noise(x, y, s, CUBIC_FADE);
 const fbm = (x: number, y: number, s: number): number => valueNoise(x, y, s) * 0.55 + valueNoise(x * 2.1, y * 2.1, s + 7) * 0.3 + valueNoise(x * 4.3, y * 4.3, s + 13) * 0.15;
@@ -194,7 +201,7 @@ function crackAt(x: number, y: number, c: NonNullable<Paint["crack"]>, s: number
 }
 
 // Closed (or open) Catmull-Rom curve through the points, per samples per segment.
-function catmull(pts: readonly Pt[], closed: boolean, per: number): Pt[] {
+export function catmull(pts: readonly Pt[], closed: boolean, per: number): Pt[] {
   const n = pts.length;
   const out: Pt[] = [];
   const get = (i: number): Pt => (closed ? pts[((i % n) + n) % n]! : pts[Math.max(0, Math.min(n - 1, i))]!);
@@ -213,26 +220,15 @@ function catmull(pts: readonly Pt[], closed: boolean, per: number): Pt[] {
   return out;
 }
 
-// Squared distance from (x, y) to the segment a-b; the position along it in 0 .. 1 is left in segU (a hot loop, so no allocation).
-let segU = 0;
-function toSegment(x: number, y: number, ax: number, ay: number, bx: number, by: number): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const u = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1), 0, 1);
-  segU = u;
-  const ex = x - ax - u * dx;
-  const ey = y - ay - u * dy;
-  return ex * ex + ey * ey;
-}
-
-interface Sdf {
-  (x: number, y: number): number; // negative inside
+export interface Sdf {
+  (x: number, y: number): number; // negative inside; beyond half the feather it was made for, any value above that may stand for the distance (skips the roughness far outside)
   pad: { x0: number; x1: number; y0: number; y1: number };
   along?: (x: number, y: number) => number; // paths asked for it: position along the path, 0 .. 1, of the nearest point
 }
 
-// An outline's signed distance after domain warp, edge roughness and, for paths, width wobble.
-function makeShape(layer: Outline, seed: number, k: number, kFine: number, wantAlong = false): Sdf {
+// An outline's signed distance after domain warp, edge roughness and, for paths, width wobble. cutFeather is the feather the caller reads the outline with: beyond half of it
+// the layer does nothing, so the outline may stop early there (0 gives a cutoff of 0).
+export function makeShape(layer: Outline, seed: number, k: number, kFine: number, cutFeather: number, wantAlong = false): Sdf {
   const sh = layer.shape;
   const amp = layer.warp ?? 900;
   const rough = layer.rough ?? 300;
@@ -252,28 +248,15 @@ function makeShape(layer: Outline, seed: number, k: number, kFine: number, wantA
     const ys = poly.map((p) => p[1]);
     pad = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
     const n = flat.length / 2;
-    let near = 0; // the segment nearest the last query, tried first: lattice queries run in order, so it is usually still close and prunes the rest
-    const toIndex = (i: number): number => (i === 0 ? n - 1 : i - 1); // segment i runs from point toIndex(i) to point i
+    const segs = new Float64Array(4 * n); // segment i runs from point i - 1 (the last for i = 0) to point i
+    for (let i = 0; i < n; i++) {
+      const j = i === 0 ? n - 1 : i - 1;
+      segs.set([flat[2 * j]!, flat[2 * j + 1]!, flat[2 * i]!, flat[2 * i + 1]!], 4 * i);
+    }
+    const ix = new SegmentIndex(segs);
     raw = (x, y) => {
-      const first = toIndex(near);
-      let m = toSegment(x, y, flat[2 * first]!, flat[2 * first + 1]!, flat[2 * near]!, flat[2 * near + 1]!);
-      for (let i = 0; i < n; i++) {
-        const j = toIndex(i);
-        const ax = flat[2 * j]!;
-        const ay = flat[2 * j + 1]!;
-        const bx = flat[2 * i]!;
-        const by = flat[2 * i + 1]!;
-        const ox = Math.max(Math.min(ax, bx) - x, 0, x - Math.max(ax, bx)); // distance from the point to the segment's box
-        const oy = Math.max(Math.min(ay, by) - y, 0, y - Math.max(ay, by));
-        if (ox * ox + oy * oy >= m) continue;
-        const d = toSegment(x, y, ax, ay, bx, by);
-        if (d < m) {
-          m = d;
-          near = i;
-        }
-      }
-      m = Math.sqrt(m);
-      return insidePolygon(flat, x, y) ? -m : m;
+      const m = Math.sqrt(ix.nearest2(x, y));
+      return ix.inside(x, y) ? -m : m;
     };
   } else {
     const path = catmull(sh.path, false, 12);
@@ -293,36 +276,17 @@ function makeShape(layer: Outline, seed: number, k: number, kFine: number, wantA
     const ys = path.map((p) => p[1]);
     const wm = Math.max(...w) * 1.6;
     pad = { x0: Math.min(...xs) - wm, x1: Math.max(...xs) + wm, y0: Math.min(...ys) - wm, y1: Math.max(...ys) + wm };
-    const flat = Float64Array.from(path.flat());
-    const segs = path.length - 1;
-    let near = 0; // as for polygons: the segment nearest the last query goes first
+    const segs = new Float64Array(4 * (path.length - 1)); // segment i runs from point i to point i + 1
+    for (let i = 0; i < path.length - 1; i++) segs.set([path[i]![0], path[i]![1], path[i + 1]![0], path[i + 1]![1]], 4 * i);
+    const ix = new SegmentIndex(segs);
     raw = (x, y) => {
-      const at = (i: number): number => toSegment(x, y, flat[2 * i]!, flat[2 * i + 1]!, flat[2 * i + 2]!, flat[2 * i + 3]!);
-      let m = at(near);
-      let bt = near;
-      let u = segU;
-      for (let i = 0; i < segs; i++) {
-        const ax = flat[2 * i]!;
-        const ay = flat[2 * i + 1]!;
-        const bx = flat[2 * i + 2]!;
-        const by = flat[2 * i + 3]!;
-        const ox = Math.max(Math.min(ax, bx) - x, 0, x - Math.max(ax, bx));
-        const oy = Math.max(Math.min(ay, by) - y, 0, y - Math.max(ay, by));
-        if (ox * ox + oy * oy >= m) continue;
-        const d = toSegment(x, y, ax, ay, bx, by);
-        if (d < m) {
-          m = d;
-          bt = i;
-          u = segU;
-        }
-      }
-      near = bt;
-      const t = (cum[bt]! + u * (cum[bt + 1]! - cum[bt]!)) / total;
-      lastT = t;
-      return Math.sqrt(m) - wAt(t) / 2;
+      const m = ix.nearest2(x, y);
+      lastT = (cum[ix.seg]! + ix.u * (cum[ix.seg + 1]! - cum[ix.seg]!)) / total;
+      return Math.sqrt(m) - wAt(lastT) / 2;
     };
   }
-  const margin = amp * 1.4 + rough * 1.5 + (layer.feather ?? 800) / 2 + 50 + (layer.band ?? 0); // beyond the box by this much the layer has no effect (the warp moves a point by at most 1.35 amp, the roughness by 1.4 rough)
+  // The margin uses the layer's own feather (default 800), not cutFeather (1200 for a stone layer's default): the box bounds where stones are placed, so widening it would move them.
+  const margin = amp * 1.4 + rough * ROUGH_REACH + (layer.feather ?? 800) / 2 + 50 + (layer.band ?? 0); // beyond the box by this much the layer has no effect (the warp moves a point by at most 1.35 amp, the roughness by 1.4 rough)
   const n1 = ROUGH_WAVE * kFine;
   const n2 = ROUGH_WAVE_FINE * kFine;
   const box = { x0: pad.x0 - margin, x1: pad.x1 + margin, y0: pad.y0 - margin, y1: pad.y1 + margin };
@@ -338,8 +302,9 @@ function makeShape(layer: Outline, seed: number, k: number, kFine: number, wantA
       if (latT) latT[j * lc + i] = lastT;
     }
   }
+  const cut = cutFeather / 2;
   const outline = ((x: number, y: number): number => {
-    if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) return 1e9;
+    if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) return OUTSIDE;
     const fx = (x - box.x0) / LATTICE;
     const fy = (y - box.y0) / LATTICE;
     const i = fx | 0;
@@ -349,7 +314,8 @@ function makeShape(layer: Outline, seed: number, k: number, kFine: number, wantA
     const o = j * lc + i;
     let d = lat[o]! + (lat[o + 1]! - lat[o]!) * tx + (lat[o + lc]! - lat[o]!) * ty + (lat[o]! - lat[o + 1]! - lat[o + lc]! + lat[o + lc + 1]!) * tx * ty;
     if (layer.band) d = Math.abs(d) - layer.band;
-    return rough === 0 ? d : d + rough * (fbm(x / n1, y / n1, seed + 5) - 0.5) * 2 + rough * 0.4 * (valueNoise(x / n2, y / n2, seed + 6) - 0.5) * 2;
+    if (rough === 0 || roughnessSkips(d, rough, cut)) return d;
+    return d + rough * (fbm(x / n1, y / n1, seed + 5) - 0.5) * 2 + rough * 0.4 * (valueNoise(x / n2, y / n2, seed + 6) - 0.5) * 2;
   }) as Sdf;
   outline.pad = box;
   if (latT) {
@@ -367,7 +333,16 @@ function makeShape(layer: Outline, seed: number, k: number, kFine: number, wantA
   return outline;
 }
 
-const LATTICE = 192; // world units between samples of an outline's warped distance
+// How far the roughness can move a point, in rough: at most 1.4 (the fbm weights sum to 1, the fine term adds 0.4), and 1.5 leaves room for rounding.
+// It sets the box margin and the skip in roughnessSkips, which must stay at or above 1.4.
+const ROUGH_REACH = 1.5;
+// Whether a point at distance d (before the roughness) is surely beyond cut once it is added, so the roughness need not be computed: d - ROUGH_REACH rough
+// above cut, plus a part in a million for rounding. Needs rough above 0 and finite noise, which checkSpec guarantees. Exported for the tests.
+export const roughnessSkips = (d: number, rough: number, cut: number): boolean => d - rough * ROUGH_REACH > cut + 1e-6 * (1 + Math.abs(d));
+export const LATTICE = 192; // world units between samples of an outline's warped distance
+const OUTSIDE = 1e9; // an outline's distance at a point outside its box: above half any feather checkSpec allows, so the layer does nothing there
+// Whether a layer can change the ground of the row at world y: not beyond its box, where every point reads OUTSIDE.
+const mayReachRow = (l: { outline: Sdf }, y: number): boolean => y >= l.outline.pad.y0 && y <= l.outline.pad.y1;
 const TAU = 2 * Math.PI;
 const stoneSeed = (seed: number): number => seed * 7919 + 17; // the stone sampling stream of a map
 // Wavelengths of the draft's noise in world units at scale 1, multiplied by the spec's scale (the roughness ones by fineScale).
@@ -431,7 +406,7 @@ function angularStone(rng: () => number, d: Disc, small: boolean): Disc[] {
   return out;
 }
 
-function check(spec: MapSpec): void {
+export function checkSpec(spec: MapSpec): void {
   const bad = (what: string): never => {
     throw new Error(`map "${spec.name}": ${what}`);
   };
@@ -446,6 +421,13 @@ function check(spec: MapSpec): void {
     if (v === undefined) return;
     if (!(Number.isFinite(v) && (open ? v > lo : v >= lo) && v <= hi)) bad(`layer "${id}": ${what} ${v} is outside ${open ? "(" : "["}${lo}, ${hi}]`);
   };
+  for (const [what, v] of [["scale", spec.scale], ["fineScale", spec.fineScale]] as const) if (v !== undefined && !(v >= SCALE_MIN && v <= SCALE_MAX)) bad(`${what} ${v} is outside [${SCALE_MIN}, ${SCALE_MAX}]`);
+  for (const layer of [...spec.layers, ...spec.rock]) {
+    for (const what of ["warp", "rough", "feather", "band"] as const) inRange(layer.id, what, layer[what], 0, LENGTH);
+    if ("edge" in layer) inRange(layer.id, "edge", layer.edge, 0, LENGTH, true);
+    const sh = layer.shape;
+    for (const v of [...(sh.type === "poly" ? sh.pts : sh.path).flat(), ...(sh.type === "path" ? sh.w : [])]) if (!(Math.abs(v) <= COORD)) bad(`layer "${layer.id}": shape value ${v} is outside [-${COORD}, ${COORD}]`);
+  }
   if (spec.breaks !== undefined && !(Array.isArray(spec.breaks) && spec.breaks.length <= 16 && spec.breaks.every((q) => Array.isArray(q) && q.length === 3 && q.every(Number.isFinite) && q[2] > 0 && q[2] <= 5000))) bad("breaks must be at most 16 finite [x, y, radius] with a radius over 0 and at most 5000");
   for (const layer of spec.layers) {
     inRange(layer.id, "winterFood", layer.winterFood, 0, 1);
@@ -482,62 +464,47 @@ function check(spec: MapSpec): void {
   }
 }
 
-export function buildMap(spec: MapSpec): BuiltMap {
-  check(spec);
+// A layer that only paints: it changes no weight, mud, firm ground or winter share, so the simulation build leaves it out (the paint grid, buildPaint, has it).
+const paintOnly = (l: MapLayer): boolean => l.paint !== undefined && l.food === undefined && l.poison === undefined && l.winterFood === undefined && !l.mud && !l.firm && !l.clearMud;
+
+// The paint grid, RGBA per ground node: each painted layer laid over the ones before (straight alpha). It depends only on the painted layers' masks, noise and order, never on food, poison, mud or winter,
+// so it is built apart from the map, with the same shapes and seeds (a layer's seed follows its index in the spec). Null when no layer paints. The spec has passed checkSpec.
+export function buildPaint(spec: MapSpec): Uint8Array | null {
   const { width: W, height: H, seed } = spec;
   const k = spec.scale;
   const kFine = spec.fineScale ?? k;
-  const layers = spec.layers.map((layer, i) => ({ ...layer, outline: makeShape(layer, seed + 41 * i, k, kFine, layer.paint?.fade !== undefined), i, thr: -1 }));
-  for (const layer of layers) {
-    const tx = layer.mud ?? layer.firm;
-    if (!tx || tx.coverage >= 1) continue;
-    if (tx.pattern && tx.pattern !== "blobs") {
-      layer.thr = patternThreshold(tx.pattern, seed + 100 + layer.i, tx.coverage, tx.keep);
-      continue;
-    }
-    const arr: number[] = [];
-    for (let n = 0; n < 4000; n++) arr.push(fbm((hash(n, 1, 9) * 60000) / tx.scale, (hash(n, 2, 9) * 60000) / tx.scale, seed + 100 + layer.i));
-    arr.sort((a, b) => a - b);
-    layer.thr = arr[Math.floor((1 - tx.coverage) * 3999)]!;
-  }
-  const texThr = layers.map((layer) => (layer.paint?.tex ? patternThreshold(layer.paint.tex.pattern ?? "blobs", seed + 300 + layer.i, layer.paint.tex.cover, layer.paint.tex.keep) : 0));
-  const texAt = (tx: Texture, x: number, y: number, s: number): number => (tx.pattern ? patternAt(tx.pattern, x / tx.scale, y / tx.scale, s, tx.keep) : fbm(x / tx.scale, y / tx.scale, s));
-  // The field at a point: food and poison weights, winter share and the mud and firm shares, from the layers in order.
-  const out = { food: 1, poison: 1, winter: 1, mud: 0, firm: 0, r: 0, g: 0, b: 0, a: 0 };
-  const field = (x: number, y: number): void => {
-    let food = spec.baseFood ?? 1;
-    let poison = spec.basePoison ?? 1;
-    let wfood = food; // the winter food weight, food x share: blended itself, so the share falls monotonically across a feathered edge
-    let share = 1; // the share where there is food, kept through ground without food so a later food layer takes it up
-    let mud = 0;
-    let firm = 0;
-    let r = 0, g = 0, b = 0, a = 0; // the paint, straight alpha, each layer laid over the ones before
-    for (const layer of layers) {
-      const d = layer.outline(x, y);
-      const fe = layer.feather ?? 800;
-      if (d > fe / 2) continue;
-      const m = clamp(0.5 - d / fe, 0, 1);
-      const edge = layer.edge ?? 380;
-      const ins = clamp(0.5 - d / edge, 0, 1);
-      if (layer.food !== undefined || layer.winterFood !== undefined) wfood += ((layer.food ?? food) * (layer.winterFood ?? share) - wfood) * m;
-      if (layer.food !== undefined) food += (layer.food - food) * m;
-      if (layer.winterFood !== undefined && !(food > 0)) share += (layer.winterFood - share) * m; // no food to carry it: the share itself
-      else if (food > 0) share = clamp(wfood / food, 0, 1);
-      if (layer.poison !== undefined) poison += (layer.poison - poison) * m;
-      if (layer.paint) {
-        let [lr, lg, lb] = layer.paint.rgb;
-        let pa = layer.paint.alpha;
-        const tx = layer.paint.tex;
+  const layers = spec.layers.flatMap((layer, i) => {
+    const paint = layer.paint;
+    if (!paint) return [];
+    const thr = paint.tex ? patternThreshold(paint.tex.pattern ?? "blobs", seed + 300 + i, paint.tex.cover, paint.tex.keep) : 0;
+    return [{ paint, fe: layer.feather ?? 800, i, thr, outline: makeShape(layer, seed + 41 * i, k, kFine, layer.feather ?? 800, paint.fade !== undefined) }];
+  });
+  if (layers.length === 0) return null;
+  const { cols, rows, cell } = new GroundField(W, H);
+  const out = new Uint8Array(4 * cols * rows);
+  for (let j = GROUND_PAD; j < rows - GROUND_PAD; j++) {
+    const y = (j - GROUND_PAD) * cell;
+    const rowLayers = layers.filter((l) => mayReachRow(l, y));
+    for (let i = GROUND_PAD; i < cols - GROUND_PAD; i++) {
+      const x = (i - GROUND_PAD) * cell;
+      let r = 0, g = 0, b = 0, a = 0;
+      for (const layer of rowLayers) {
+        const d = layer.outline(x, y);
+        if (d > layer.fe / 2) continue;
+        const m = clamp(0.5 - d / layer.fe, 0, 1);
+        const pt = layer.paint;
+        let [lr, lg, lb] = pt.rgb;
+        let pa = pt.alpha;
+        const tx = pt.tex;
         if (tx) {
           const v = patternAt(tx.pattern ?? "blobs", x / (tx.scale * (tx.stretch ?? 1)), y / tx.scale, seed + 300 + layer.i, tx.keep);
-          const p = clamp(0.5 + (v - texThr[layer.i]!) / (tx.soft ?? 0.1), 0, 1);
+          const p = clamp(0.5 + (v - layer.thr) / (tx.soft ?? 0.1), 0, 1);
           lr += (tx.rgb[0] - lr) * p;
           lg += (tx.rgb[1] - lg) * p;
           lb += (tx.rgb[2] - lb) * p;
           pa += (tx.alpha - pa) * p;
         }
         let la = clamp(pa, 0, 1) * m;
-        const pt = layer.paint;
         if (pt.crack) la *= crackAt(x, y, pt.crack, seed + 300 + layer.i);
         if (pt.patch) la *= smoothRange(pt.patch.lo, pt.patch.hi, fbm(x / pt.patch.scale, y / pt.patch.scale, seed + 400 + layer.i));
         if (pt.fade !== undefined && layer.outline.along) {
@@ -552,6 +519,60 @@ export function buildMap(spec: MapSpec): BuiltMap {
           a = na;
         }
       }
+      const n = 4 * (j * cols + i);
+      out[n] = Math.round(clamp(r, 0, 255));
+      out[n + 1] = Math.round(clamp(g, 0, 255));
+      out[n + 2] = Math.round(clamp(b, 0, 255));
+      out[n + 3] = Math.round(clamp(a * 255, 0, 255));
+    }
+  }
+  return out;
+}
+
+// What makes the paint grid on first read, or null for a map without paint. Made here, not inside buildMap, so it holds the spec and nothing of the build's working memory (the massif mask and the like).
+const paintLater = (spec: MapSpec): (() => Uint8Array | null) | null => (spec.layers.some((l) => l.paint) ? () => buildPaint(spec) : null);
+
+// The map the simulation needs: rock, ground and weights. The paint grid (a colour wash only tintPixels reads) is built on first read of weights.paint (buildPaint).
+export function buildMap(spec: MapSpec): BuiltMap {
+  checkSpec(spec);
+  const { width: W, height: H, seed } = spec;
+  const k = spec.scale;
+  const kFine = spec.fineScale ?? k;
+  const layers = spec.layers.flatMap((layer, i) => (paintOnly(layer) ? [] : [{ ...layer, outline: makeShape(layer, seed + 41 * i, k, kFine, layer.feather ?? 800), i, thr: -1 }])); // seeds follow the layer's index in the spec
+  for (const layer of layers) {
+    const tx = layer.mud ?? layer.firm;
+    if (!tx || tx.coverage >= 1) continue;
+    if (tx.pattern && tx.pattern !== "blobs") {
+      layer.thr = patternThreshold(tx.pattern, seed + 100 + layer.i, tx.coverage, tx.keep);
+      continue;
+    }
+    const arr: number[] = [];
+    for (let n = 0; n < 4000; n++) arr.push(fbm((hash(n, 1, 9) * 60000) / tx.scale, (hash(n, 2, 9) * 60000) / tx.scale, seed + 100 + layer.i));
+    arr.sort((a, b) => a - b);
+    layer.thr = arr[Math.floor((1 - tx.coverage) * 3999)]!;
+  }
+  const texAt = (tx: Texture, x: number, y: number, s: number): number => (tx.pattern ? patternAt(tx.pattern, x / tx.scale, y / tx.scale, s, tx.keep) : fbm(x / tx.scale, y / tx.scale, s));
+  // The field at a point: food and poison weights, winter share and the mud and firm shares, from the layers in order.
+  const out = { food: 1, poison: 1, winter: 1, mud: 0, firm: 0 };
+  const field = (x: number, y: number, rowLayers: typeof layers): void => {
+    let food = spec.baseFood ?? 1;
+    let poison = spec.basePoison ?? 1;
+    let wfood = food; // the winter food weight, food x share: blended itself, so the share falls monotonically across a feathered edge
+    let share = 1; // the share where there is food, kept through ground without food so a later food layer takes it up
+    let mud = 0;
+    let firm = 0;
+    for (const layer of rowLayers) {
+      const fe = layer.feather ?? 800;
+      const d = layer.outline(x, y);
+      if (d > fe / 2) continue;
+      const m = clamp(0.5 - d / fe, 0, 1);
+      const edge = layer.edge ?? 380;
+      const ins = clamp(0.5 - d / edge, 0, 1);
+      if (layer.food !== undefined || layer.winterFood !== undefined) wfood += ((layer.food ?? food) * (layer.winterFood ?? share) - wfood) * m;
+      if (layer.food !== undefined) food += (layer.food - food) * m;
+      if (layer.winterFood !== undefined && !(food > 0)) share += (layer.winterFood - share) * m; // no food to carry it: the share itself
+      else if (food > 0) share = clamp(wfood / food, 0, 1);
+      if (layer.poison !== undefined) poison += (layer.poison - poison) * m;
       if (layer.clearMud) mud *= 1 - ins;
       if (layer.mud) {
         const tx = layer.mud;
@@ -569,10 +590,6 @@ export function buildMap(spec: MapSpec): BuiltMap {
     out.winter = share;
     out.mud = mud;
     out.firm = firm;
-    out.r = r;
-    out.g = g;
-    out.b = b;
-    out.a = a;
   };
 
   // Ground and weights on the nodes of the ground raster; the padding ring stays 0 (weights too, never read there).
@@ -580,11 +597,12 @@ export function buildMap(spec: MapSpec): BuiltMap {
   const { cols, rows, cell } = ground;
   const food = new Uint8Array(cols * rows);
   const poison = new Uint8Array(cols * rows);
-  const paint = spec.layers.some((l) => l.paint) ? new Uint8Array(4 * cols * rows) : null;
   const winter = hasWinterGround(spec) ? new Uint8Array(cols * rows) : null; // only for maps with winter ground
   for (let j = GROUND_PAD; j < rows - GROUND_PAD; j++) {
+    const rowY = (j - GROUND_PAD) * cell;
+    const rowLayers = layers.filter((l) => mayReachRow(l, rowY));
     for (let i = GROUND_PAD; i < cols - GROUND_PAD; i++) {
-      field((i - GROUND_PAD) * cell, (j - GROUND_PAD) * cell);
+      field((i - GROUND_PAD) * cell, rowY, rowLayers);
       const n = j * cols + i;
       const mud = Math.round(out.mud * 255);
       const firm = Math.round(out.firm * 255);
@@ -593,7 +611,6 @@ export function buildMap(spec: MapSpec): BuiltMap {
       food[n] = Math.round(clamp(out.food * WEIGHT_UNIT, 0, 255));
       poison[n] = Math.round(clamp(out.poison * WEIGHT_UNIT, 0, 255));
       if (winter) winter[n] = Math.round(clamp(out.winter * SHARE_UNIT, 0, SHARE_UNIT));
-      if (paint) paint.set([out.r, out.g, out.b, out.a * 255].map((v) => Math.round(clamp(v, 0, 255))), 4 * n);
     }
   }
   oneKindPerNode(ground.data, 1); // firm ground wins over mud
@@ -610,7 +627,7 @@ export function buildMap(spec: MapSpec): BuiltMap {
   const mask = new Uint8Array(mcols * mrows);
   const massifs = spec.rock.map((rockLayer, i) => ({ rockLayer, i })).filter(({ rockLayer }) => rockLayer.kind === "massif");
   for (const { rockLayer, i } of massifs) {
-    const outline = makeShape(rockLayer, seed + 977 + 31 * i, k, kFine);
+    const outline = makeShape(rockLayer, seed + 977 + 31 * i, k, kFine, rockLayer.feather ?? 800);
     const fe = rockLayer.feather ?? 800;
     const passes = rockLayer.passes ?? [];
     const nw = PASS_WAVE * k;
@@ -645,7 +662,7 @@ export function buildMap(spec: MapSpec): BuiltMap {
   const passes = spec.rock.flatMap((r) => r.passes ?? []); // every layer's: a talus beside a massif must not fill its passes
   spec.rock.forEach((rockLayer, ri) => {
     if (rockLayer.kind === "massif") return;
-    const outline = makeShape(rockLayer, seed + 1977 + 31 * ri, k, kFine);
+    const outline = makeShape(rockLayer, seed + 1977 + 31 * ri, k, kFine, rockLayer.feather ?? 1200);
     const feather = rockLayer.feather ?? 1200;
     const Kd = rockLayer.kind === "talus" ? TALUS : OUTCROP;
     const r0 = rockLayer.r ?? Kd.r;
@@ -704,7 +721,7 @@ export function buildMap(spec: MapSpec): BuiltMap {
   const nodes = (cols - 2 * GROUND_PAD) * (rows - 2 * GROUND_PAD);
   return {
     ground,
-    weights: new MapWeights(ground, food, poison, discsBlocked(rock, W), paint, winter),
+    weights: new MapWeights(ground, food, poison, discsBlocked(rock, W), paintLater(spec), winter),
     rock,
     stats: { rockDiscs: rock.length, massifDiscs: massifDiscs, stones, mud: mudNodes / nodes, firm: firmNodes / nodes, rockShare: rockArea / (W * H) },
   };

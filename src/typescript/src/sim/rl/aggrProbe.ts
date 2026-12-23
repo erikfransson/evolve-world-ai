@@ -12,6 +12,8 @@ import { BLANK_ENV, charger, envConfig } from "./env.ts";
 import { crossedBootstrap } from "./proofStats.ts";
 import type { Learner } from "./env.ts";
 import { LIVE_RULES, applyPatch } from "./selfplayWorlds.ts";
+import { tInterval } from "./transfer.ts";
+import type { Ci } from "./transfer.ts";
 
 // Selective-aggression probe (T11-A): one learner in an arena of still targets, half at low energy and half full, with the classes dealt
 // to random spots so both are equally reachable. Targets pay no upkeep (CastMember.upkeep 0), so their energy only changes when hit.
@@ -234,18 +236,8 @@ export function playProbe(driver: Driver, setup: AggrSetup, seed: number, wasm =
 
 // ---- metrics ----
 
-export interface Ci { mean: number; lo: number; hi: number; n: number }
-
-// Student t 97.5% quantile for df degrees of freedom (exact table to 30, then the normal).
-const T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145, 2.131, 2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048, 2.045, 2.042];
-export function ci95(x: readonly number[]): Ci {
-  const n = x.length;
-  const m = n ? x.reduce((a, b) => a + b, 0) / n : NaN;
-  if (n < 2) return { mean: m, lo: m, hi: m, n };
-  const sd = Math.sqrt(x.reduce((s, v) => s + (v - m) ** 2, 0) / (n - 1));
-  const h = ((n - 1 <= 30 ? T975[n - 2]! : 1.96) * sd) / Math.sqrt(n);
-  return { mean: m, lo: m - h, hi: m + h, n };
-}
+// 95% t interval of the mean, NaN without values.
+export const ci95 = (x: readonly number[]): Ci => (x.length ? tInterval(x) : { mean: NaN, lo: NaN, hi: NaN, n: 0 });
 
 // Sum of excess over sum of choices, with a 95% bootstrap over seeds. Pooled, not a mean of per-seed ratios: the excess (low - chance) summed
 // over choices has mean 0 at chance whatever stops a seed's sequence (a rammer stuck on its first full target makes one choice), while a
@@ -372,9 +364,7 @@ function sensorScript(selective: boolean, cut: number): Script {
     out.turn = 0.25 * Math.sin(v.tick / 40); out.thrust = 0.6;
   };
 }
-export const SEEN_CUT = 0.65; // between energySignal(22, 50) 0.36 and energySignal(150, 50) 0.95
-export const sensorSelective: Script = sensorScript(true, SEEN_CUT);
-export const sensorNearest: Script = sensorScript(false, SEEN_CUT);
+const SEEN_CUT = 0.65; // between energySignal(22, 50) 0.36 and energySignal(150, 50) 0.95
 
 // Named drivers for the CLI and tests. Scripts get fresh state per episode (make).
 export const SCRIPTS: Record<string, Driver> = {

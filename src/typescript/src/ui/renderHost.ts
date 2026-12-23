@@ -159,8 +159,8 @@ class WorkerHost implements RenderHost {
 
   frame(a: FrameArgs): boolean {
     if (this.dead) return false;
-    const { cx, cy, zoom, focusX, focusY } = a.camera;
-    this.worker.postMessage({ type: "frame", run: a.run, view: { cx, cy, zoom, focusX, focusY }, cfg: a.cfg, selectedId: a.selected?.id ?? null, showRays: a.showRays, dpr: a.dpr, highlight: a.highlight } satisfies RenderInMessage);
+    const { cx, cy, zoom } = a.camera;
+    this.worker.postMessage({ type: "frame", run: a.run, view: { cx, cy, zoom }, cfg: a.cfg, selectedId: a.selected?.id ?? null, showRays: a.showRays, dpr: a.dpr, highlight: a.highlight } satisfies RenderInMessage);
     return true;
   }
 

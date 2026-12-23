@@ -1,5 +1,6 @@
 import type { EcoConfig } from "../sim/ecoConfig.ts";
 import type { MapReady } from "../ui/mapReady.ts";
+import type { View } from "../ui/camera.ts";
 import type { EcoDrawConfig } from "../ui/ecoScene.ts";
 import type { SelectedDetails } from "./ecoProtocol.ts";
 
@@ -20,7 +21,7 @@ export interface RenderSnapshot {
 export type RenderInMessage =
   | { type: "init"; canvas: OffscreenCanvas; port: MessagePort }
   | { type: "size"; width: number; height: number }
-  | { type: "frame"; run: number; view: { cx: number; cy: number; zoom: number; focusX: number; focusY: number }; cfg: EcoDrawConfig; selectedId: number | null; showRays: boolean; dpr: number; highlight: number }
+  | { type: "frame"; run: number; view: View; cfg: EcoDrawConfig; selectedId: number | null; showRays: boolean; dpr: number; highlight: number }
   | { type: "pick"; request: number; run: number; x: number; y: number; reach: number }
   | { type: "idle"; config: EcoConfig; dpr: number }
   | { type: "map"; map: MapReady }; // a named map built elsewhere, which this worker draws instead of building it

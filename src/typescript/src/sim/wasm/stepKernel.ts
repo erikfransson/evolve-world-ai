@@ -92,9 +92,8 @@ export class WasmStepper {
   private syncTerrain(terrain: Terrain): void {
     const store = this.store;
     if (terrain !== this.terrain) {
-      this.terrain = terrain;
       this.nearRadius = [];
-      if (terrain.rockCount === 0) return;
+      if (terrain.rockCount === 0) { this.terrain = terrain; return; }
       const start = store.grow(this.rRock[0]!, terrain.rockStart.length * 4);
       const order = store.grow(this.rRock[1]!, terrain.rockCount * 4);
       const xyr = store.grow(this.rRock[2]!, terrain.rockCount * 24);
@@ -106,6 +105,7 @@ export class WasmStepper {
         f[(xyr >> 3) + 3 * d + 1] = terrain.rockY[d]!;
         f[(xyr >> 3) + 3 * d + 2] = terrain.rockR[d]!;
       }
+      this.terrain = terrain; // synced only once the three tables are written; a refused grow above leaves it unsynced, so the next step writes them again
     }
     if (terrain.rockCount === 0) return;
     for (let s = 0; s < store.species.length; s++) {

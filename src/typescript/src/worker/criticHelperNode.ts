@@ -1,8 +1,6 @@
-// Node entry of the critic helper (worker_threads), see sim/rl/criticOffload.ts.
-import { parentPort, workerData } from "node:worker_threads";
-import { FLAG_READY, criticHelperRun } from "../sim/rl/criticOffload.ts";
-import type { CriticBegin } from "../sim/rl/criticOffload.ts";
+// Node entry of the critic's worker (worker_threads).
+import { parentPort } from "node:worker_threads";
+import { criticHelper } from "./criticRunner.ts";
+import type { CriticJob } from "../sim/rl/criticTrain.ts";
 
-parentPort!.on("message", (msg: CriticBegin) => criticHelperRun(msg));
-Atomics.store(new Int32Array((workerData as { flags: SharedArrayBuffer }).flags), FLAG_READY, 1);
-Atomics.notify(new Int32Array((workerData as { flags: SharedArrayBuffer }).flags), FLAG_READY);
+parentPort!.on("message", (job: CriticJob) => parentPort!.postMessage(criticHelper(job)));

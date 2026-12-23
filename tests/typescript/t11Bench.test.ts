@@ -1,6 +1,7 @@
 import { BLANK_ENV, randomLearner } from "../../src/typescript/src/sim/rl/env.ts";
 import type { BatteryEnv } from "../../src/typescript/src/sim/rl/transfer.ts";
-import { parseBenchArgs, pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "../../src/typescript/src/t11Bench.ts";
+import { pairedTransfer, scoreEnvs, transferScores, zeroFoodShares } from "../../src/typescript/src/rlScore.ts";
+import { parseBenchArgs } from "../../src/typescript/src/t11Bench.ts";
 
 const TINY: BatteryEnv[] = [{ env: { ...BLANK_ENV, id: "t-tiny", size: [200, 200], food: 3, poison: 2, seconds: 3 }, group: "small" }];
 
@@ -22,14 +23,10 @@ describe("t11Bench", () => {
     expect(pairedTransfer(a!, b!, TINY).all!.survival.mean).toBe(0);
   });
 
-  it("refuses a second multi-thread call while the kept workers are busy, and works again after", { timeout: 60_000 }, async () => {
+  it("scores the same on 2 threads, also with calls side by side", { timeout: 60_000 }, async () => {
     const l = randomLearner(TINY[0]!.env, 5);
-    const first = scoreEnvs([l], TINY, 4, 2);
-    await expect(scoreEnvs([l], TINY, 4, 2)).rejects.toThrow(/at once/);
-    const [a] = await first;
-    const [b] = await scoreEnvs([l], TINY, 4, 2);
-    expect(b).toEqual(a);
-    expect(a).toEqual((await scoreEnvs([l], TINY, 4, 1))[0]);
+    const one = await scoreEnvs([l], TINY, 4, 1);
+    expect(await Promise.all([scoreEnvs([l], TINY, 4, 2), scoreEnvs([l], TINY, 4, 2)])).toEqual([one, one]);
   });
 });
 

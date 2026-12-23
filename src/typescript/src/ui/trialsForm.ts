@@ -14,6 +14,7 @@ const SIZE_TIP = "Size of the box the creatures live in. For scale, the default 
 export const TRIALS_SECTIONS: readonly Section<SimConfig>[] = [
   {
     title: "World",
+    folded: true,
     fields: [
       { kind: "seed", id: "seed", label: "Seed", tip: "Number that fixes all randomness. The same seed and settings give the same run." },
       r({ id: "worldWidth", label: "World width", tip: SIZE_TIP, min: 200, max: 4000, step: 10, fmt: "size", get: (c) => c.world.width, set: (c, v) => { c.world.width = v; } }),
@@ -34,11 +35,13 @@ export const TRIALS_SECTIONS: readonly Section<SimConfig>[] = [
   },
   {
     title: "Brain",
-    note: (c) => `Base energy use ${planUpkeep(planOf(c), c).toFixed(2)} per second: living, vision and neurons. Thrust and turning cost extra.`,
+    folded: true,
+    note: (c) => `Base energy use ${planUpkeep(planOf(c), c).toFixed(2)} per second: living, vision and neurons. Turning and thrust, the push forward, cost extra.`,
     fields: plan.brain,
   },
   {
     title: "Evolution",
+    folded: true,
     fields: [
       r({ id: "popSize", label: "Population", tip: "How many creatures are tested in each generation.", min: 4, max: 10000, step: 1, log: true, get: (c) => c.population.size, set: (c, v) => { c.population.size = v; } }),
       r({ id: "runs", label: "Runs per creature", tip: "How many differently randomized food and poison layouts each creature is tested in per generation. Its score is the mean, so luck counts less. Each run costs the same time as the first, so 8 runs make a generation 8 times slower. The replay shows the first layout.", min: 1, max: MAX_RUNS, step: 1, get: (c) => c.population.runs ?? 1, set: (c, v) => { c.population.runs = v; } }),

@@ -2,48 +2,24 @@
 // on seeds that never met training, reporting survival, food and poison per minute alive and end energy (not the training reward).
 // Usage: node src/rlTransfer.ts --from panel [--from panel:DIR | founders | founder:Grazer | random:1 | pool:N | file:creature.json | learner:PATH] [--seeds 64]
 //        [--threads 2] [--pool FILE] [--library FILE] [--founders FILE] [--label NAME] [--out transfer.json] [--baseline transfer-base.json [--baseline-name NAME]]
-// panel is the 8 untrained designs of designPanel.ts; panel:DIR the same designs with weights read from DIR/<design id>.json (rlPanelTrain.ts output).
+// The other --from kinds are those of rlTrain. panel is the 8 untrained designs of designPanel.ts; panel:DIR the same designs with weights read from DIR/<design id>.json (rlPanelTrain.ts output).
 // --baseline pairs every genome with the baseline genome of the same name (else the first, or --baseline-name): paired t over seeds,
 // mean over envs, per design, then min, median and max over designs.
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
-import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { fail, libraryPath, loadFounders, poolPath, positiveInt, prepareOut, randomSeed, strictArgs } from "./cliArgs.ts";
-import { parsePool } from "./sim/seedPool.ts";
-import type { PoolEntry } from "./sim/seedPool.ts";
-import { poolLearner, randomLearner } from "./sim/rl/env.ts";
-import type { Learner, Library } from "./sim/rl/env.ts";
-import { fileLearner, parseCreatureFile } from "./sim/rl/creatureFile.ts";
+import { basename, relative, resolve } from "node:path";
+import { DEFAULT_FOUNDERS, DEFAULT_LIBRARY, DEFAULT_POOL, fail, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
+import { allFounders, readLearner, resolveLearner } from "./learnerSpec.ts";
+import type { Named } from "./learnerSpec.ts";
+import { scoreEnvs } from "./rlScore.ts";
 import { DESIGN_PANEL, designLearner } from "./sim/rl/designPanel.ts";
-import { checkLearner, parseLibrary, withFounders } from "./sim/rl/library.ts";
-import { METRICS, TRANSFER_BASE, batteryEnvs, median, pairedDifference, summarise, transferEpisode, transferSeeds } from "./sim/rl/transfer.ts";
-import type { Ci, GenomeResult, Metric, PerSeed } from "./sim/rl/transfer.ts";
+import { METRICS, TRANSFER_BASE, batteryEnvs, median, pairedDifference, summarise } from "./sim/rl/transfer.ts";
+import type { Ci, GenomeResult, Metric } from "./sim/rl/transfer.ts";
 
-interface Job {
-  learners: Learner[];
-  seeds: number[];
-  tasks: [number, number, number][]; // genome, env, seed index
-  poolPath: string | null;
-  libraryPath: string | null;
-}
 type Row = Record<Metric, number>;
 
-const fileHash = (path: string | null): string | null => (path !== null && existsSync(path) ? createHash("sha1").update(readFileSync(path)).digest("hex").slice(0, 12) : null);
-const loadPool = (path: string | null): PoolEntry[] | null => (path !== null ? parsePool(JSON.parse(readFileSync(path, "utf8"))).entries : null);
-const loadLibrary = (path: string | null): Library => withFounders(parseLibrary(path !== null ? JSON.parse(readFileSync(path, "utf8")) : null), loadFounders());
-
-if (!isMainThread) {
-  // Worker: plays its share of the episodes.
-  const job = workerData as Job;
-  const pool = loadPool(job.poolPath);
-  const library = loadLibrary(job.libraryPath);
-  const envs = batteryEnvs();
-  parentPort!.postMessage(job.tasks.map(([g, e, s]) => transferEpisode(envs[e]!.env, job.learners[g]!, job.seeds[s]!, pool, library)));
-} else {
-  await main();
-}
+const fileHash = (path: string): string | null => (existsSync(path) ? createHash("sha1").update(readFileSync(path)).digest("hex").slice(0, 12) : null);
 
 async function main(): Promise<void> {
   const { values } = strictArgs({
@@ -53,7 +29,7 @@ async function main(): Promise<void> {
       threads: { type: "string", default: "2" },
       pool: { type: "string" },
       library: { type: "string" },
-      founders: { type: "string", default: "public/live-founders.json" },
+      founders: { type: "string", default: relative("", DEFAULT_FOUNDERS) },
       out: { type: "string" },
       label: { type: "string", default: "" },
       baseline: { type: "string" },
@@ -62,79 +38,22 @@ async function main(): Promise<void> {
   });
   const count = positiveInt("seeds", values.seeds, 2), threads = positiveInt("threads", values.threads);
   const specs = values.from?.length ? values.from : fail("give at least one --from (founders, founder:NAME, random:SEED, pool:N, file:PATH)");
-  const poolFile = poolPath(values.pool), libraryFile = libraryPath(values.library);
-  const pool = loadPool(poolFile);
+  const pool = loadPoolFile(values.pool), library = loadLibraryFile(values.library);
   prepareOut(values.out);
 
-  const foundersFile = (): { name: string; entry: unknown }[] => {
-    const d = JSON.parse(readFileSync(values.founders!, "utf8")) as { founders?: { name?: string }[] };
-    return (d.founders ?? []).map((f) => ({ name: String(f.name), entry: f }));
-  };
-  const named: { name: string; source: string; learner: Learner }[] = [];
-  const checked = (name: string, entry: unknown): Learner => {
-    const l = checkLearner(entry, "ecosystem");
-    return typeof l === "string" ? fail(`${name}: ${l}`) : l;
-  };
-  for (const spec of specs) {
+  const named = specs.flatMap((spec): Named[] => {
     const [kind, arg = ""] = spec.split(/:(.*)/);
-    if (kind === "panel") {
-      for (const design of DESIGN_PANEL) {
-        if (!arg) named.push({ name: design.id, source: "panel (untrained)", learner: designLearner(design) });
-        else {
-          const file = resolve(arg, `${design.id}.json`);
-          named.push({ name: design.id, source: `panel:${arg}`, learner: checked(design.id, JSON.parse(readFileSync(file, "utf8"))) });
-        }
-      }
-    } else if (kind === "learner") {
-      const name = arg.replace(/^.*\//, "").replace(/\.json$/, "");
-      named.push({ name, source: arg, learner: checked(name, JSON.parse(readFileSync(resolve(arg), "utf8"))) });
-    } else if (kind === "founders") for (const f of foundersFile()) named.push({ name: f.name, source: `${values.founders}`, learner: checked(f.name, f.entry) });
-    else if (kind === "founder") {
-      const f = foundersFile().find((x) => x.name === arg) ?? fail(`no founder "${arg}"`);
-      named.push({ name: f.name, source: `${values.founders}`, learner: checked(f.name, f.entry) });
-    } else if (kind === "random") named.push({ name: spec, source: spec, learner: randomLearner({ world: "ecosystem", role: 0 }, randomSeed(arg)) });
-    else if (kind === "pool") {
-      const entry = pool?.[Number(arg)] ?? fail(`no pool entry ${arg}`);
-      named.push({ name: spec, source: spec, learner: poolLearner({ world: "ecosystem" }, entry) });
-    } else if (kind === "file") {
-      const f = parseCreatureFile(readFileSync(resolve(arg), "utf8"));
-      if (typeof f === "string") fail(`${arg}: ${f}`);
-      else named.push({ name: f.name, source: arg, learner: fileLearner(f) });
-    } else fail(`unknown --from "${spec}"`);
-  }
+    if (kind === "panel") return DESIGN_PANEL.map((design) => ({ name: design.id, ...(arg ? { source: spec, learner: readLearner(resolve(arg, `${design.id}.json`)).learner } : { source: "panel (untrained)", learner: designLearner(design) }) }));
+    if (kind === "learner") return [{ name: basename(arg, ".json"), source: arg, learner: readLearner(resolve(arg)).learner }];
+    return kind === "founders" ? allFounders(values.founders) : [resolveLearner(spec, { pool, founders: values.founders })];
+  });
 
   const envs = batteryEnvs();
   const groups = Object.fromEntries(envs.map((e) => [e.env.id, e.group]));
-  const seeds = transferSeeds(count);
-  const tasks: [number, number, number][] = [];
-  for (let g = 0; g < named.length; g++) for (let e = 0; e < envs.length; e++) for (let s = 0; s < count; s++) tasks.push([g, e, s]);
   const t0 = performance.now();
-  const rows = new Array<Row>(tasks.length);
-  const share = (w: number): number[] => tasks.map((_, i) => i).filter((i) => i % threads === w);
-  const parts = await Promise.all(
-    Array.from({ length: threads }, (_, w) => {
-      const mine = share(w);
-      const job: Job = { learners: named.map((n) => n.learner), seeds, tasks: mine.map((i) => tasks[i]!), poolPath: poolFile, libraryPath: libraryFile };
-      return new Promise<Row[]>((ok, bad) => {
-        const worker = new Worker(new URL(import.meta.url), { workerData: job });
-        worker.on("message", ok);
-        worker.on("error", bad);
-      }).then((out) => ({ mine, out }));
-    }),
-  );
-  for (const { mine, out } of parts) mine.forEach((i, k) => (rows[i] = out[k]!));
+  const scored = await scoreEnvs(named.map((n) => n.learner), envs, count, threads, pool, library);
   const wall = (performance.now() - t0) / 1000;
-
-  const results: GenomeResult[] = named.map((n, g) => ({
-    name: n.name,
-    source: n.source,
-    envs: Object.fromEntries(
-      envs.map((e, ei) => {
-        const per = Object.fromEntries(METRICS.map((m) => [m, Array.from({ length: count }, (_, s) => rows[(g * envs.length + ei) * count + s]![m])])) as PerSeed;
-        return [e.env.id, per];
-      }),
-    ),
-  }));
+  const results: GenomeResult[] = scored.map((r, g) => ({ ...r, name: named[g]!.name, source: named[g]!.source }));
   const f = (x: number, d = 2): string => x.toFixed(d);
   const sum = results.map((r) => ({ name: r.name, ...summarise(r, groups) }));
   console.log(`transfer battery${values.label ? ` [${values.label}]` : ""}: ${named.length} genomes x ${envs.length} envs x ${count} seeds (base ${TRANSFER_BASE}), ${threads} threads, ${f(wall, 1)} s wall`);
@@ -184,7 +103,9 @@ async function main(): Promise<void> {
     }
   }
   if (values.out) {
-    const out = { format: "evolve-transfer-battery", version: 1, label: values.label, assets: { pool: fileHash(poolFile), library: fileHash(libraryFile) }, seedBase: TRANSFER_BASE, seedCount: count, wallSeconds: wall, threads, envs: envs.map((e) => ({ id: e.env.id, group: e.group })), metrics: METRICS, genomes: results, summary: sum, paired };
+    const out = { format: "evolve-transfer-battery", version: 1, label: values.label, assets: { pool: fileHash(values.pool ?? DEFAULT_POOL), library: fileHash(values.library ?? DEFAULT_LIBRARY) }, seedBase: TRANSFER_BASE, seedCount: count, wallSeconds: wall, threads, envs: envs.map((e) => ({ id: e.env.id, group: e.group })), metrics: METRICS, genomes: results, summary: sum, paired };
     writeFileSync(resolve(values.out), JSON.stringify(out, (_, v) => (typeof v === "number" ? Math.round(v * 1e4) / 1e4 : v)) + "\n"); // 4 decimals keep the file small
   }
 }
+
+await main();

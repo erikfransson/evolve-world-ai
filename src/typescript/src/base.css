@@ -1,15 +1,75 @@
 :root {
+  color-scheme: dark;
+  /* surfaces */
   --bg: #0b1d16;
   --card: #10291f;
-  --card-hi: #153427;
+  --card-hi: #153427; /* hover, chosen rows, tooltips */
+  --well: rgba(3, 12, 9, 0.3); /* sunken area inside a card */
+  --field: #0f261d; /* a box to type or choose in */
+  --viewport: #0b1d16; /* behind a world canvas */
+  --swatch: #10291f; /* behind a small picture of the world in a legend */
   --border: #1d3d30;
   --border-hi: #2c5744;
+  /* text */
   --text: #e6f4ea;
+  --text-soft: #d6e4dc;
   --muted: #8fae9f;
+  /* accent and states: the plain name is for text and lines, -fill for a background under --on-fill */
   --accent: #3ddc97;
-  --accent-dim: #1f6b4a;
+  --accent-hover: #5be6a9;
+  --accent-dim: #1f6b4a; /* borders and gradient starts */
   --on-accent: #052214;
-  color-scheme: dark;
+  --danger: #ff8a80;
+  --danger-fill: #b94141;
+  --on-fill: #fff;
+  --warn: #fbbf24;
+  --live: #ff5a5f; /* the live dot */
+  --live-text: #ff8a8e;
+  /* depth: --shadow and --glow are tints for color-mix, the ready shadows are below */
+  --shadow: #000;
+  --scrim: rgba(5, 15, 10, 0.55); /* behind a dialog */
+  --knob: #fff;
+  /* charts, also read by canvas code through ui/themeColors.ts: plain colour values only */
+  --c-green: #3ddc97;
+  --c-sky: #7dd3fc;
+  --c-sky-soft: rgba(125, 211, 252, 0.6);
+  --c-gold: #fbbf24;
+  --c-orange: #e0a23c;
+  --c-red: #f87171;
+  --c-violet: #c084fc;
+  --c-grey: #9fb8ad;
+  --c-food: #4ade80;
+  --c-poison: #e040fb;
+  --c-prey: #60a5fa;
+  --axis: rgba(143, 174, 159, 0.5);
+  --grid: rgba(143, 174, 159, 0.15);
+  --plot: rgba(3, 12, 9, 0.35);
+  --baseline: rgba(230, 244, 234, 0.55);
+  --winter-band: rgba(150, 190, 235, 0.22);
+  --winter-line: rgba(150, 190, 235, 0.75);
+  /* the brain view */
+  --brain-node: #153427;
+  --brain-node-empty: #0f241b;
+  --brain-ring: #2c5744;
+  --brain-track: rgba(44, 87, 68, 0.5);
+  --brain-positive: #ff6b6b;
+  --brain-negative: #4ea8ff;
+  --brain-plate: rgba(8, 20, 15, 0.8);
+  --brain-short-node: #33301a;
+  --brain-short-ring: #a88a3c;
+  --brain-short-text: #e9c46a;
+  --brain-long-node: #27243f;
+  --brain-long-ring: #7766b8;
+  --brain-long-text: #a99cf0;
+}
+:root { /* made from the colours above */
+  --glow: color-mix(in srgb, var(--accent) 28%, transparent);
+  --shadow-md: 0 6px 20px color-mix(in srgb, var(--shadow) 50%, transparent);
+  --shadow-lg: 0 12px 40px color-mix(in srgb, var(--shadow) 55%, transparent);
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -24,21 +84,6 @@ body {
 h1, h2, h3 { margin: 0; }
 a { color: inherit; }
 
-/* header shared by all mode pages */
-.banner { display: flex; align-items: center; gap: 0.6rem; padding: 0.55rem 1rem; border-bottom: 1px solid var(--border); }
-.back { color: var(--muted); font-size: 0.85rem; text-decoration: none; padding-right: 0.8rem; border-right: 1px solid var(--border-hi); white-space: nowrap; transition: color 0.15s; }
-.back:hover { color: var(--accent); }
-.back:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 .logo { width: 1.7rem; height: 1.7rem; flex: none; }
 .logo circle { fill: var(--accent); }
 .logo path { stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; opacity: 0.55; fill: none; }
-.banner h1 { font-size: 1.15rem; font-weight: 700; letter-spacing: 0.02em; }
-.tagline { color: var(--muted); font-size: 0.85rem; padding-left: 0.6rem; border-left: 1px solid var(--border-hi); }
-
-/* placeholder pages */
-.stub { max-width: 40rem; margin: 0 auto; padding: 4rem 16px; text-align: center; }
-.stub h2 { font-size: 1.6rem; font-weight: 700; margin-bottom: 0.6rem; }
-.stub p { color: var(--muted); font-size: 1rem; margin: 0 0 1.5rem; }
-.stub .btn { display: inline-block; padding: 0.5rem 1.1rem; border: 1px solid var(--border-hi); border-radius: 999px; text-decoration: none; transition: background 0.15s, border-color 0.15s; }
-.stub .btn:hover { background: var(--card-hi); border-color: var(--accent-dim); }
-.stub .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

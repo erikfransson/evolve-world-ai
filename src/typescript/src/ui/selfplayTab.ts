@@ -23,6 +23,7 @@ import { f1 } from "./energyCard.ts";
 import { downloadJson } from "./download.ts";
 import { bindGentle } from "./gentle.ts";
 import { $, durationText } from "./page.ts";
+import { handFocusOn } from "./runSession.ts";
 import { buildForm } from "./settingsForm.ts";
 import { PHASE_TEXT, phaseOf } from "./arenaLayout.ts";
 import { siteUpdated } from "./staleSite.ts";
@@ -176,17 +177,21 @@ export function initSelfPlayTab(urls: SelfPlayUrls, onSaved: () => void): { show
     $<HTMLFieldSetElement>("spCreature").disabled = locked;
     const phase = phaseOf(s === "running" || s === "stopping" ? "running" : s === "paused" ? "paused" : "idle", view.rounds.length > 0 || s === "done");
     $("spPhase").textContent = s === "stopping" ? "Stopping…" : PHASE_TEXT[phase];
-    $("spPhase").className = `phase ${phase}`;
+    $("spPhase").dataset.state = phase;
+    $("spSetup").classList.toggle("locked", locked);
     syncButtons();
   }
 
   function syncButtons(): void {
-    $<HTMLButtonElement>("spStart").disabled = !canStart();
+    const focused = document.activeElement;
+    const start = $<HTMLButtonElement>("spStart"), pause = $<HTMLButtonElement>("spPause"), stopBtn = $<HTMLButtonElement>("spStop"), resetBtn = $<HTMLButtonElement>("spReset");
     const live = status === "running" || status === "paused";
-    $<HTMLButtonElement>("spPause").disabled = !live;
-    $("spPause").textContent = status === "paused" ? "Resume" : "Pause";
-    $<HTMLButtonElement>("spStop").disabled = !live;
-    $<HTMLButtonElement>("spReset").disabled = status === "idle" && !run;
+    start.disabled = !canStart();
+    pause.disabled = stopBtn.disabled = !live;
+    pause.textContent = status === "paused" ? "Resume" : "Pause";
+    resetBtn.disabled = status === "idle" && !run;
+    handFocusOn(focused, [start], pause);
+    handFocusOn(focused, [pause, stopBtn, resetBtn], start);
   }
 
   function begin(): void {

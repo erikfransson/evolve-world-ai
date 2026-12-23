@@ -1,0 +1,151 @@
+/* Design A, Observatory. Every rule goes inside .home-a: so the other designs keep theirs. */
+.home-a {
+  --vh: 100svh;
+  --fold: calc(100svh - var(--home-bar)); /* what is free below the header */
+  --edge: clamp(1.25rem, 4vw, 4.5rem);
+  --bg: #0b1413;
+  --veil: 11 20 19; /* rgb of the shade behind type on the hero */
+  --field: 22 20 8; /* and on the realm */
+  --line: rgba(230, 244, 234, 0.16);
+  background: var(--bg);
+  color: var(--text);
+  font-size: clamp(1.0625rem, 0.85rem + 0.28vw, 1.3rem);
+  line-height: 1.55;
+  overflow: clip;
+
+  h1, h2, .ways strong { font-family: Archivo, Inter, system-ui, sans-serif; font-stretch: 120%; font-weight: 640; text-wrap: balance; }
+  h2 { font-size: clamp(2.1rem, 4.4vw, 4.4rem); line-height: 1; letter-spacing: -0.028em; }
+  p { margin: 0; text-wrap: pretty; }
+  canvas { display: block; }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+
+  /* A way in: solid, with the world's icon. Under the pointer it lifts and glows, a band of light runs across and the arrow moves on. */
+  .btn { position: relative; isolation: isolate; overflow: hidden; display: inline-flex; align-items: center; gap: 0.75rem; min-height: 3.7rem; padding: 0.7rem 1.5rem 0.7rem 1.3rem; border-radius: var(--radius-pill); background: linear-gradient(180deg, var(--accent-hover), var(--accent)); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.22) inset, 0 6px 26px color-mix(in srgb, var(--accent) 26%, transparent); color: var(--on-accent); font-family: Archivo, Inter, system-ui, sans-serif; font-size: 1.2rem; font-stretch: 115%; font-weight: 680; line-height: 1.1; text-decoration: none; transition: transform 0.18s ease-out, box-shadow 0.18s ease-out; }
+  .btn::before { content: ""; position: absolute; z-index: -1; inset: 0 auto 0 0; width: 45%; background: linear-gradient(100deg, transparent, rgb(255 255 255 / 0.55), transparent); transform: translateX(-130%); }
+  .btn svg { flex: none; width: 1.6rem; height: 1.6rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .btn svg:last-child { width: 1.4rem; height: 1.4rem; stroke-width: 2.6; transition: transform 0.18s ease-out; }
+  .btn .body { fill: currentColor; stroke: none; }
+  .btn:is(:hover, :focus-visible) { transform: translateY(-3px); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.4) inset, 0 0 0 7px color-mix(in srgb, var(--accent) 20%, transparent), 0 14px 48px color-mix(in srgb, var(--accent) 55%, transparent); }
+  .btn:is(:hover, :focus-visible)::before { transform: translateX(330%); transition: transform 0.65s ease-out; }
+  .btn:is(:hover, :focus-visible) svg:last-child { transform: translateX(6px); }
+  .btn:active { transform: translateY(0); }
+  .btn:focus-visible { border-radius: var(--radius-pill); }
+  .way .btn + span { padding-left: 0.2rem; }
+
+  /* from above */
+  .orbit { position: relative; height: var(--vh); min-height: 35rem; overflow: hidden; }
+  .view { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .orbit::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(to top, var(--bg), rgb(var(--veil) / 0.55) 20%, rgb(var(--veil) / 0) 60%), radial-gradient(80% 66% at 0 100%, rgb(var(--veil) / 0.92) 20%, rgb(var(--veil) / 0.6) 55%, rgb(var(--veil) / 0) 100%); }
+  .orbit-text { position: absolute; z-index: 1; inset: auto 0 0; padding: 0 var(--edge) clamp(1.6rem, 4.5vh, 3.2rem); }
+  h1 { margin-left: -0.05em; font-size: clamp(4rem, 12.2vw, 15rem); line-height: 0.84; letter-spacing: -0.045em; }
+  .orbit-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 2rem; margin-top: clamp(1.2rem, 3.4vh, 2.2rem); }
+  .lede { max-width: 37rem; font-size: clamp(1.05rem, 1.35vw, 1.3rem); line-height: 1.45; }
+  .map-note { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.85rem; }
+  .go { display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem 1.3rem; margin-top: 1.4rem; }
+  .live-stats { font-weight: 500; font-variant-numeric: tabular-nums; }
+  .live-stats::before { content: ""; display: inline-block; width: 0.55rem; height: 0.55rem; margin-right: 0.55rem; border-radius: 50%; background: var(--live); }
+  .closer a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.6rem 0; font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .closer a:hover { text-decoration: underline; text-underline-offset: 0.3em; }
+  .closer svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* one realm */
+  .realm { position: relative; display: flex; align-items: center; height: var(--fold); min-height: 40rem; overflow: hidden; }
+  .realm .view { cursor: pointer; }
+  .realm::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(to bottom, var(--bg), transparent 16%, transparent 84%, var(--bg)), linear-gradient(to right, rgb(var(--field) / 0.93), rgb(var(--field) / 0.8) 30%, rgb(var(--field) / 0) 62%); }
+  .realm .panel { position: relative; z-index: 1; pointer-events: none; margin-left: var(--edge); }
+  .realm .panel a { pointer-events: auto; }
+
+  .panel { display: grid; gap: 1.35rem; max-width: 31em; }
+  .now { font-variant-numeric: tabular-nums; }
+  .way { display: grid; justify-items: start; gap: 0.75rem; margin-top: 0.7rem; }
+  .way > span { color: var(--text-soft); font-size: 0.95em; }
+
+  /* one creature, and its brain */
+  .sight, .mind { display: grid; align-items: center; gap: clamp(2rem, 5vw, 6rem); max-width: 130rem; margin: 0 auto; padding: clamp(2rem, 4vh, 4rem) var(--edge); }
+  .sight { grid-template-columns: minmax(0, 1fr) auto; }
+  .sight .disc { order: 1; }
+  .mind { grid-template-columns: auto minmax(0, 1fr); }
+  .mind .panel { order: 1; }
+  .disc canvas { width: min(calc(0.86 * var(--fold)), 55vw); min-width: 26rem; aspect-ratio: 1; }
+  .mind .disc canvas { width: min(calc(0.92 * var(--fold)), 58vw); }
+  .card { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem 2.4rem; margin: 1.3rem 0 0; font-variant-numeric: tabular-nums; }
+  .card[hidden] { visibility: hidden; } /* keeps its place, so nothing moves when the numbers come */
+  .card div { display: flex; gap: 0.55rem; }
+  .card dt { color: var(--muted); }
+  .card dd { margin: 0; font-weight: 600; }
+  .key { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 0; padding: 0; list-style: none; font-weight: 500; }
+  .key li::before { content: ""; display: inline-block; width: 1.5rem; height: 3px; margin-right: 0.6rem; border-radius: 2px; vertical-align: 0.25em; background: var(--k); }
+  .k-food { --k: var(--c-food); }
+  .k-poison { --k: var(--c-poison); }
+  .k-wall { --k: var(--c-gold); }
+  .k-other { --k: var(--c-sky); }
+  .another { padding: 0.5rem 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 0.3em; }
+  .another:hover { color: var(--accent-hover); }
+  .plus { color: var(--brain-positive); font-weight: 600; }
+  .minus { color: var(--brain-negative); font-weight: 600; }
+
+  /* six brains */
+  .brains {
+    --paper: var(--bg); --ink: #e8ede4; --ink-soft: #a3b1a8; --spot-l: 0.84; --spot-c: 0.14; /* read by shared/plate/plate.ts */
+    --spot: oklch(var(--spot-l) var(--spot-c) var(--spot-h));
+    display: grid; grid-template-columns: minmax(0, 27em) minmax(0, 1fr); align-items: center; gap: 1.5rem clamp(2rem, 5vw, 6rem); max-width: 130rem; margin: 0 auto; padding: clamp(3rem, 8vh, 6rem) var(--edge);
+  }
+  .brains[hidden] { display: none; }
+  .star { width: 100%; height: clamp(34rem, calc(0.92 * var(--fold)), 62rem); }
+  .who { display: grid; gap: 0.15rem; padding-left: 1rem; border-left: 4px solid var(--spot); font-variant-numeric: tabular-nums; }
+  .who .name { color: var(--spot); font-family: Archivo, Inter, system-ui, sans-serif; font-size: 1.7rem; font-stretch: 118%; font-weight: 640; line-height: 1.15; letter-spacing: -0.02em; }
+  .who .facts { color: var(--muted); font-size: 0.95em; }
+  .picks { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.9rem; }
+  .picks button { --spot: oklch(var(--spot-l) var(--spot-c) var(--spot-h)); min-width: 0; padding: 0.9rem 0.8rem 0.8rem; border: 1px solid var(--line); border-radius: var(--radius-lg); background: linear-gradient(color-mix(in oklab, var(--spot) 7%, transparent), transparent 75%); color: var(--text); font: inherit; cursor: pointer; transition: transform 0.18s ease-out, border-color 0.18s, background-color 0.18s; }
+  .picks canvas { width: 100%; aspect-ratio: 5 / 6; }
+  .picks b { display: block; margin-top: 0.7rem; font-weight: 600; line-height: 1.2; }
+  .picks button:hover { transform: translateY(-4px); border-color: var(--spot); }
+  .picks button[aria-pressed="true"] { border-color: var(--spot); background-color: color-mix(in oklab, var(--spot) 12%, transparent); }
+  .picks button[aria-pressed="true"] b { color: var(--spot); }
+
+  /* the four ways in */
+  .ways { max-width: 130rem; margin: 0 auto; padding: clamp(3rem, 9vh, 7rem) var(--edge) clamp(2rem, 6vh, 5rem); }
+  .ways ul { margin: clamp(1.6rem, 4vh, 3rem) 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+  .ways li { border-bottom: 1px solid var(--line); }
+  .ways a { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.2rem; align-items: center; gap: 0.4rem 2rem; padding: clamp(1rem, 2.6vh, 1.7rem) 0; text-decoration: none; }
+  .ways strong { font-size: clamp(1.7rem, 3.3vw, 3.1rem); line-height: 1.05; letter-spacing: -0.025em; transition: color 0.15s; }
+  .ways span { color: var(--muted); }
+  .ways svg { width: 2.2rem; height: 2.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.2s; }
+  .ways a:hover strong, .ways a:hover svg { color: var(--accent); }
+  .ways a:hover svg { transform: translateX(5px); }
+
+  footer { display: flex; flex-wrap: wrap; gap: 0.4rem 2rem; max-width: 130rem; margin: 0 auto; padding: 1.5rem var(--edge) 2.5rem; color: var(--muted); font-size: 0.92rem; }
+  footer a { text-underline-offset: 0.25em; }
+  footer a:hover { color: var(--text); }
+
+  @media (max-width: 800px) {
+    font-size: 1rem;
+    h1 { font-size: min(20.5vw, 9rem); }
+    .orbit::after { background: linear-gradient(to top, var(--bg), rgb(var(--veil) / 0.88) 32%, rgb(var(--veil) / 0.5) 54%, rgb(var(--veil) / 0) 68%); }
+    .closer { display: none; }
+    .realm { align-items: flex-end; height: auto; min-height: 0; padding-top: calc(0.52 * var(--fold)); }
+    .realm::after { background: linear-gradient(to bottom, var(--bg), transparent 10%), linear-gradient(to top, var(--bg), rgb(var(--field) / 0.92) 34%, rgb(var(--field) / 0.84) 52%, rgb(var(--field) / 0) 72%); }
+    .realm .panel { margin: 0; padding: 0 var(--edge) 2.5rem; }
+    .sight, .mind { grid-template-columns: minmax(0, 1fr); padding-block: 2.5rem; gap: 1.8rem; }
+    .sight .disc, .mind .disc { order: 0; }
+    .sight .panel, .mind .panel { order: 1; }
+    .disc { display: grid; justify-items: center; }
+    .disc canvas, .mind .disc canvas { width: min(100%, 38rem); min-width: 0; }
+    .brains { grid-template-columns: minmax(0, 1fr); padding-block: 2.5rem; }
+    .star { height: auto; aspect-ratio: 4 / 5; }
+    .picks { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; }
+    .picks button { padding: 0.6rem 0.4rem; }
+    .picks b { font-size: 0.85rem; }
+    .card { gap: 0.3rem 1.4rem; font-size: 0.95rem; }
+    .ways a { grid-template-columns: minmax(0, 1fr) 1.8rem; }
+    .ways span { grid-row: 2; grid-column: 1; }
+    .ways svg { grid-row: 1 / 3; grid-column: 2; width: 1.8rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .btn, .btn::before, .btn svg:last-child, .picks button, .ways strong, .ways svg { transition: none !important; }
+    .btn:is(:hover, :focus-visible)::before { transform: translateX(-130%); }
+    .btn:is(:hover, :focus-visible), .btn:is(:hover, :focus-visible) svg:last-child, .picks button:hover { transform: none; }
+    .ways a:hover svg { transform: none; }
+  }
+}

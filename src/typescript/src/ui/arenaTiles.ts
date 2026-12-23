@@ -10,6 +10,7 @@ export interface Show {
   names: string[]; // env name per recording
   envCount: number; // recordings[k] plays env k % envCount
   policy?: boolean; // the current policy of a backprop run, not an iteration's best candidate
+  notes?: readonly string[]; // the line under each tile, instead of the result's
   preview?: boolean; // the gallery's sample clips of the chosen envs, before a run
 }
 
@@ -179,7 +180,7 @@ export class TileGrid {
       const rec = s.recordings[t.k];
       t.box.classList.toggle("empty", !rec);
       t.title.textContent = s.names[t.k] ?? "";
-      t.sub.textContent = rec ? tileSub(s, t.k, total) : "replay at the next show";
+      t.sub.textContent = rec ? s.notes?.[t.k] ?? tileSub(s, t.k, total) : "replay at the next show";
       t.stats.textContent = rec && !s.preview ? resultLine(rec.result) : ""; // a sample clip plays some other creature
       const badge = s.preview ? null : this.badges[t.k % Math.max(1, s.envCount)];
       t.badge.hidden = !badge;

@@ -18,7 +18,7 @@ export function initCard(root: HTMLElement, storageKey: string, startMinimised: 
 
   const apply = (): void => {
     body.hidden = !expanded;
-    root.classList.toggle("min", !expanded); // a folded card shrinks to its title chip (style.css), so it covers little of the world
+    root.classList.toggle("min", !expanded); // a folded card shows its title row only
     button.textContent = expanded ? "−" : "+";
     button.setAttribute("aria-expanded", String(expanded));
     const verb = expanded ? "Minimise" : "Maximise";
@@ -35,5 +35,5 @@ export function initCard(root: HTMLElement, storageKey: string, startMinimised: 
     }
   });
   apply();
-  return { isExpanded: () => expanded };
+  return { isExpanded: () => expanded && !root.closest("[hidden]") }; // a card on a panel tab that is not shown needs no drawing
 }

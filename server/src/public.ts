@@ -7,7 +7,7 @@ import { ADD_PREFIX, MAX_ADD_BYTES, parseAdd } from "../../src/typescript/src/li
 import type { Added, Refused } from "../../src/typescript/src/live/add.ts";
 import { AddGate, AddPolicy, UNKNOWN_VISITOR, visitorKey } from "./adds.ts";
 import type { AddPace } from "./adds.ts";
-import type { Rules, ServerText } from "../../src/typescript/src/live/protocol.ts";
+import type { Rules, ServerText, Stats } from "../../src/typescript/src/live/protocol.ts";
 import { MAX_STRIDE, RESYNC_S, RESYNC_SHARE, TokenBucket, fits, frameBudget, gets, sendStride } from "./budget.ts";
 import { dropReason } from "./clients.ts";
 import { ItemFeed } from "./itemFeed.ts";
@@ -101,8 +101,7 @@ export function startPublic(host: string, port: number, live: LiveWorld, limits:
   let lastFrameNo = -1;
   const feed = new ItemFeed();
   let deltaBytes = 0; // smoothed bytes of item changes per frame
-  let frameBytes = 0; // size of the creature frame of the last frame tick, also while it is not encoded for want of viewers
-  const strided = (): number => frameBytes * FRAME_HZ;
+  const strided = (): number => creatureFrameBytes(live.eco.population) * FRAME_HZ; // of the population now, so admission is right at once after a start, load or reseed
   const unstrided = (): number => deltaBytes * FRAME_HZ;
   // Room for one more viewer: under the cap, and all of them at the slowest frame rate stay inside the budget.
   const room = (): boolean => viewers.size < limits.maxViewers && fits(viewers.size + 1, strided(), unstrided(), budget, MAX_STRIDE);
@@ -142,6 +141,14 @@ export function startPublic(host: string, port: number, live: LiveWorld, limits:
       if (n > 0) perAddress.set(v.address, n);
       else perAddress.delete(v.address);
     }
+  };
+
+  // The last stats the stats loop broadcast, null until the first one of a world. A joiner gets it (up to statsEveryMs old) instead of its own
+  // stats pass, which would take the due history sample from every open page. The samples are left out (the history message carries them) and the records (as before, a joiner waits for the next records stats).
+  let lastStats: Stats | null = null;
+  const joinerStats = (s: Stats): Stats => {
+    const { sample: _sample, lineageSample: _lineageSample, records: _records, ...rest } = s;
+    return { ...rest, viewers: viewers.size };
   };
 
   // The world's history, once per viewer, from the connect allowance; tried again each frame until there is room.
@@ -219,7 +226,7 @@ export function startPublic(host: string, port: number, live: LiveWorld, limits:
       v.lastFrame = -1;
       v.ready = true;
       sendText(ws, live.hello(limits.maxViewers));
-      sendText(ws, live.stats(viewers.size));
+      if (lastStats) sendText(ws, joinerStats(lastStats)); // none in the first second of a new world or after an idle spell: the stats loop sends it to every viewer then
       // Catch-up: the full item set and the last creature frame, from the connect allowance; else the frame loop sends them.
       // The set is of now, which may be a few ticks past the frame; the changes in the next delta then repeat, and repeating one gives the same set.
       if (lastCreatures && connectBytes.take(live.itemsSize() + lastCreatures.length)) {
@@ -392,11 +399,12 @@ export function startPublic(host: string, port: number, live: LiveWorld, limits:
     }
   }
 
+  live.onNamesChanged = () => (lastStats = null); // moderation is at once: a joiner waits for the next broadcast, which has the new name
   live.onReseed = () => {
     // New world: ids and items start over, so every viewer needs a fresh hello, the full item set and its history again.
     feed.clear();
     lastCreatures = null;
-    frameBytes = 0;
+    lastStats = null; // the old world's numbers are never sent to a joiner; the next stats loop fills it again
     for (const v of viewers.values()) {
       select(v, null);
       v.want = undefined;
@@ -417,7 +425,6 @@ export function startPublic(host: string, port: number, live: LiveWorld, limits:
         // path), the item changes are still drained and logged so the feed stays whole.
         const watched = viewers.size > 0;
         lastCreatures = watched ? live.creatureFrame() : null;
-        frameBytes = creatureFrameBytes(live.eco.population);
         const delta = live.takeDelta();
         feed.push(frames, delta);
         deltaBytes = 0.8 * deltaBytes + 0.2 * (delta?.length ?? 0);
@@ -442,7 +449,9 @@ export function startPublic(host: string, port: number, live: LiveWorld, limits:
     statsPending = true;
     void live.whenIdle(() => {
       try {
-        broadcastText(live.stats(viewers.size, statsNo++ % limits.recordsEveryS === 0));
+        const stats = live.stats(viewers.size, statsNo++ % limits.recordsEveryS === 0); // the only caller: it takes the history and record samples
+        lastStats = viewers.size > 0 ? stats : null; // a pass with no viewer has no lineages, best or depth: the first joiner waits for the next, viewed, broadcast
+        broadcastText(stats);
         const add = live.currentAddRules();
         const json = JSON.stringify(add);
         if (json !== rulesJson) {
@@ -461,7 +470,7 @@ export function startPublic(host: string, port: number, live: LiveWorld, limits:
     viewers: () => viewers.size,
     forgetFrames: () => {
       lastCreatures = null;
-      frameBytes = 0;
+      lastStats = null;
       feed.clear();
       for (const v of viewers.values()) v.lastFrame = -1;
     },

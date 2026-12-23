@@ -17,7 +17,7 @@ export const BOARD_SPECS: readonly BoardSpec[] = [
   { board: "age", title: "Longest-lived", value: durationText },
   { board: "children", title: "Most children", value: count },
   { board: "eaten", title: "Most food eaten", value: count },
-  { board: "kills", title: "Most prey eaten", value: count },
+  { board: "kills", title: "Most kills", value: count },
 ];
 
 // "2m 10s to 5m 3s", or "2m 10s to now" while alive.

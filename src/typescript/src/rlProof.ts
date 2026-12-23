@@ -10,9 +10,10 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { genomeLength, layerSizes } from "./sim/brain.ts";
 import { fail, finiteNumber, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
+import { resolveLearner } from "./learnerSpec.ts";
 import { OUT_THRUST, OUT_TURN } from "./sim/sensors.ts";
 import type { PlanView } from "./sim/sensors.ts";
-import { layoutConfig, poolLearner, randomLearner } from "./sim/rl/env.ts";
+import { layoutConfig, randomLearner } from "./sim/rl/env.ts";
 import type { EnvSpec, Learner } from "./sim/rl/env.ts";
 import { envById } from "./sim/rl/envs.ts";
 import { Ppo } from "./sim/rl/ppo.ts";
@@ -57,9 +58,8 @@ const threads = parseThreads(values.threads);
 const pool = loadPoolFile(values.pool);
 const library = loadLibraryFile(values.library);
 prepareOut(values.out);
-const founder = /^pool:(\d+)$/.exec(values.from!);
-if (values.from !== "random" && !(founder && pool?.[Number(founder[1])])) fail("--from must be random or pool:N (with a pool file)");
-const startOf = (run: number): Learner => (founder ? poolLearner(env, pool![Number(founder[1])]!) : randomLearner(env, run));
+const start = values.from === "random" ? null : values.from!.startsWith("pool:") ? resolveLearner(values.from!, { slot: env, pool }).learner : fail("--from must be random or pool:N");
+const startOf = (run: number): Learner => start ?? randomLearner(env, run);
 
 const seeds = heldSeeds(heldCount);
 const helpers = createNodeRlPool({ envs: [env], plan: startOf(1).plan, pool, library }, threads); // one pool for baselines, checkpoints and the ES runs

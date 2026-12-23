@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1d16" />
     <title>RL Arena · Evolve World</title>
     <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -10,27 +11,28 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin />
   </head>
   <body data-mode="arena">
-    <header class="banner">
-      <a class="back" href="../">← Evolve World</a>
-      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
-        <path d="M3 16 L10 11 A5 5 0 1 1 10 21 Z" />
-        <circle cx="25" cy="16" r="4" />
-      </svg>
-      <h1>RL Arena</h1>
-      <span class="tagline">a creature workshop: design a brain, train it, watch it improve</span>
-    </header>
-    <div class="mode-tabs" role="tablist" aria-label="Page section">
+    <header class="banner"><part-header>arena</part-header>
+      <div class="mode-tabs" role="tablist" aria-label="Page section">
       <button type="button" role="tab" data-mode="rlPage" aria-selected="true">RL training</button>
       <button type="button" role="tab" data-mode="spPage" aria-selected="false">Self-play</button>
     </div>
+      <div id="phase" class="chip" data-state="ready" role="status">Ready</div>
+      <div id="spPhase" class="chip" data-state="ready" role="status">Ready</div>
+    </header>
     <main class="layout" id="rlPage">
       <aside class="panel">
-        <div class="side-tabs" role="tablist" aria-label="Settings">
-          <button type="button" role="tab" data-tab="settings" aria-selected="true">Creature</button>
-          <button type="button" role="tab" data-tab="envSettings" aria-selected="false">Environments <span id="tabEnvCount" class="tab-count"></span></button>
-          <button type="button" role="tab" data-tab="runSettings" aria-selected="false">Training</button>
+        <header class="dock-head">
+          <h1>RL Arena</h1>
+          <p>Train a creature by trial and error.</p>
+        </header>
+        <div class="dock-tabs" role="tablist" aria-label="Settings">
+          <button type="button" role="tab" data-pane="settings" aria-controls="settings" aria-selected="true">Creature</button>
+          <button type="button" role="tab" data-pane="envSettings" aria-controls="envSettings" aria-selected="false">Environments <span id="tabEnvCount" class="tab-count"></span></button>
+          <button type="button" role="tab" data-pane="runSettings" aria-controls="runSettings" aria-selected="false">Training</button>
         </div>
+        <div class="dock-body">
         <form id="setup" autocomplete="off" onsubmit="return false">
+          <part-lock-note>Locked while training. Pause to change the environments, reset to change the rest.</part-lock-note>
           <fieldset id="settings">
             <section class="card">
               <h2>Start from</h2>
@@ -42,8 +44,8 @@
                 <label><input type="radio" name="source" value="import" /><span>Import</span></label>
                 <label><input type="radio" name="source" value="saved" /><span>Saved</span></label>
               </div>
-              <div id="srcPool" class="src"><div class="field"><div class="row"><span class="lbl"><label class="name" for="poolEntry">Seed pool founder</label><span class="tip" tabindex="0" role="img" aria-label="Creatures evolved in the Ecosystem. The strongest is preselected." data-tip="Creatures evolved in the Ecosystem. The strongest is preselected.">ⓘ</span></span></div><select id="poolEntry"></select></div></div>
-              <div id="srcFounders" class="src" hidden><div class="field"><div class="row"><span class="lbl"><label class="name" for="liveFounder">Founder</label><span class="tip" tabindex="0" role="img" aria-label="The starter founders a visitor can add to the Live World. Train one further here." data-tip="The starter founders a visitor can add to the Live World. Train one further here.">ⓘ</span></span></div><select id="liveFounder"></select></div><p id="founderBlurb" class="preset-desc"></p></div>
+              <div id="srcPool" class="src"><div class="field"><div class="row"><span class="lbl"><label class="name" for="poolEntry">Seed pool founder</label><part-tip>Creatures trained in Trials, the same pool the Ecosystem starts from. The strongest is preselected.</part-tip></span></div><select id="poolEntry"></select></div></div>
+              <div id="srcFounders" class="src" hidden><div class="field"><div class="row"><span class="lbl"><label class="name" for="liveFounder">Founder</label><part-tip>The starter founders a visitor can add to the Live World. Train one further here.</part-tip></span></div><select id="liveFounder"></select></div><p id="founderBlurb" class="preset-desc"></p></div>
               <div id="srcImport" class="src" hidden>
                 <input id="importFile" type="file" accept=".json,application/json" aria-label="Creature file" />
                 <p id="importMsg" class="msg" role="status"></p>
@@ -64,11 +66,11 @@
                 <summary>Custom environment</summary>
                 <div class="more-body">
                   <div class="field"><div class="row"><span class="lbl"><label class="name" for="cName">Name</label></span></div><input id="cName" type="text" maxlength="40" placeholder="Custom" /></div>
-                  <div class="pair"><div class="field"><div class="row"><span class="lbl"><label class="name" for="cWidth">World width</label><span class="tip" tabindex="0" role="img" aria-label="World width, 200 to 3000." data-tip="World width, 200 to 3000.">ⓘ</span></span></div><input id="cWidth" type="number" min="200" max="3000" step="50" value="800" /></div><div class="field"><div class="row"><span class="lbl"><label class="name" for="cHeight">World height</label><span class="tip" tabindex="0" role="img" aria-label="World height, 200 to 3000." data-tip="World height, 200 to 3000.">ⓘ</span></span></div><input id="cHeight" type="number" min="200" max="3000" step="50" value="800" /></div></div>
-                  <div class="pair"><div class="field"><div class="row"><span class="lbl"><label class="name" for="cFood">Food</label><span class="tip" tabindex="0" role="img" aria-label="Food items at the start, 0 to 300." data-tip="Food items at the start, 0 to 300.">ⓘ</span></span></div><input id="cFood" type="number" min="0" max="300" step="1" value="15" /></div><div class="field"><div class="row"><span class="lbl"><label class="name" for="cPoison">Poison</label><span class="tip" tabindex="0" role="img" aria-label="Poison items, 0 to 300." data-tip="Poison items, 0 to 300.">ⓘ</span></span></div><input id="cPoison" type="number" min="0" max="300" step="1" value="6" /></div></div>
-                  <div class="pair"><div class="field"><div class="row"><span class="lbl"><label class="name" for="cRegrow">Regrowth /s</label><span class="tip" tabindex="0" role="img" aria-label="Food items that grow back per second, 0 to 10." data-tip="Food items that grow back per second, 0 to 10.">ⓘ</span></span></div><input id="cRegrow" type="number" min="0" max="10" step="0.05" value="0" /></div><div class="field"><div class="row"><span class="lbl"><label class="name" for="cSeconds">Episode (s)</label><span class="tip" tabindex="0" role="img" aria-label="Episode length in seconds, 5 to 180." data-tip="Episode length in seconds, 5 to 180.">ⓘ</span></span></div><input id="cSeconds" type="number" min="5" max="180" step="5" value="45" /></div></div>
-                  <div class="field"><div class="row"><span class="lbl"><span class="name">Rivals</span><span class="tip" tabindex="0" role="img" aria-label="Other creatures in the world. Their brains are random, from the seed pool, or trained ones from the library." data-tip="Other creatures in the world. Their brains are random, from the seed pool, or trained ones from the library.">ⓘ</span></span><button id="addRival" class="mini" type="button">+ Add</button></div><div id="rivals" class="rivals"></div></div>
-                  <div class="field"><div class="row"><span class="lbl"><span class="name">Reward</span><span class="tip" tabindex="0" role="img" aria-label="Score per food eaten, per kill, per second alive, and for energy left at the end. Weights from -10 to 10." data-tip="Score per food eaten, per kill, per second alive, and for energy left at the end. Weights from -10 to 10.">ⓘ</span></span></div>
+                  <div class="pair"><div class="field"><div class="row"><span class="lbl"><label class="name" for="cWidth">World width</label><part-tip>World width, 200 to 3000.</part-tip></span></div><input id="cWidth" type="number" min="200" max="3000" step="50" value="800" /></div><div class="field"><div class="row"><span class="lbl"><label class="name" for="cHeight">World height</label><part-tip>World height, 200 to 3000.</part-tip></span></div><input id="cHeight" type="number" min="200" max="3000" step="50" value="800" /></div></div>
+                  <div class="pair"><div class="field"><div class="row"><span class="lbl"><label class="name" for="cFood">Food</label><part-tip>Food items at the start, 0 to 300.</part-tip></span></div><input id="cFood" type="number" min="0" max="300" step="1" value="15" /></div><div class="field"><div class="row"><span class="lbl"><label class="name" for="cPoison">Poison</label><part-tip>Poison items, 0 to 300.</part-tip></span></div><input id="cPoison" type="number" min="0" max="300" step="1" value="6" /></div></div>
+                  <div class="pair"><div class="field"><div class="row"><span class="lbl"><label class="name" for="cRegrow">Regrowth /s</label><part-tip>Food items that grow back per second, 0 to 10.</part-tip></span></div><input id="cRegrow" type="number" min="0" max="10" step="0.05" value="0" /></div><div class="field"><div class="row"><span class="lbl"><label class="name" for="cSeconds">Episode (s)</label><part-tip>Episode length in seconds, 5 to 180.</part-tip></span></div><input id="cSeconds" type="number" min="5" max="180" step="5" value="45" /></div></div>
+                  <div class="field"><div class="row"><span class="lbl"><span class="name">Rivals</span><part-tip>Other creatures in the world. Their brains are random, from the seed pool, or trained ones from the library.</part-tip></span><button id="addRival" class="mini" type="button">+ Add</button></div><div id="rivals" class="rivals"></div></div>
+                  <div class="field"><div class="row"><span class="lbl"><span class="name">Reward</span><part-tip>Score per food eaten, per kill, per second alive, and for energy left at the end. Weights from -10 to 10.</part-tip></span></div>
                     <div class="pair">
                       <label class="mini-field">food<input id="rFood" type="number" step="0.1" min="-10" max="10" value="1" /></label>
                       <label class="mini-field">kill<input id="rKill" type="number" step="0.1" min="-10" max="10" /></label>
@@ -86,25 +88,30 @@
             <div id="runForm" class="built"></div>
           </fieldset>
         </form>
+        </div>
       </aside>
 
       <section class="arena-stage">
         <div class="runbar">
-          <span id="phase" class="phase ready" role="status">Ready</span>
+          <div class="plan">
+            <button type="button" class="step" data-step="settings"><b>1</b><span><span class="step-name">Creature</span><span id="stepCreature" class="step-what"></span></span></button>
+            <button type="button" class="step" data-step="envSettings"><b>2</b><span><span class="step-name">Environments</span><span id="stepEnvs" class="step-what"></span></span></button>
+            <button type="button" class="step" data-step="runSettings"><b>3</b><span><span class="step-name">Training</span><span id="stepRun" class="step-what"></span></span></button>
+          </div>
           <div class="iter">
             <div class="iter-row"><span class="iter-label">Iteration</span><span class="iter-num"><span id="iterNow">0</span><span class="iter-of"> / <span id="iterTotal">-</span></span></span><span id="envSummary" class="env-summary" role="status"></span></div>
             <div class="meter" aria-hidden="true"><span id="iterFill"></span></div>
           </div>
-          <details class="save-pop" id="savePop">
+          <details class="pop pop-down" id="savePop">
             <summary class="secondary">Save</summary>
-            <div class="save-box">
+            <div class="pop-box">
               <label class="name" for="saveName">Name</label>
               <input id="saveName" type="text" maxlength="60" value="My creature" />
               <div class="save-buttons">
                 <button id="saveFile" class="secondary" type="button" disabled>Save creature</button>
                 <button id="saveBrowser" class="secondary" type="button" disabled>Save to browser</button>
               </div>
-              <p id="saveMsg" class="preset-desc">Saved after the first held-out check, every 5 iterations. Files can be imported again here.</p>
+              <p id="saveMsg" class="preset-desc">Saves the creature as it was at the last check. Checks come every 5 iterations, so you can save from the fifth on. Files can be imported again here.</p>
             </div>
           </details>
           <div class="buttons">
@@ -116,14 +123,14 @@
         <section id="graphCard" class="card graph-card" hidden>
           <header class="graph-head">
             <div class="headline">
-              <span class="headline-label">Reward on new worlds<span class="tip" tabindex="0" role="img" aria-label="Reward per episode of the current brain on worlds it never trains on, averaged over the chosen environments and checked every 5 iterations. The change is against the starting brain." data-tip="Reward per episode of the current brain on worlds it never trains on, averaged over the chosen environments and checked every 5 iterations. The change is against the starting brain.">ⓘ</span></span>
+              <span class="headline-label">Reward on new worlds<part-tip>Reward per episode of the current brain on worlds it never trains on, averaged over the chosen environments and checked every 5 iterations. The change is against the starting brain.</part-tip></span>
               <span id="statHeld" class="headline-value empty">—</span>
               <span class="headline-sub">started at <b id="statStart">—</b><span id="statGain"></span></span>
             </div>
             <dl class="kpis">
-              <div class="kpi train"><dt>Average try<span class="tip" tabindex="0" role="img" aria-label="Average reward per episode of the tries in the latest iteration, on the training worlds. The graph shows its trend." data-tip="Average reward per episode of the tries in the latest iteration, on the training worlds. The graph shows its trend.">ⓘ</span></dt><dd id="statTrain" class="empty">—</dd></div>
+              <div class="kpi train"><dt>Average try<part-tip>Average reward per episode of the tries in the latest iteration, on the training worlds. The graph shows its trend.</part-tip></dt><dd id="statTrain" class="empty">—</dd></div>
               <div class="kpi best"><canvas class="spark" title="Best try per iteration, mostly luck" aria-label="Trend of the best try over the run, mostly luck"></canvas><dt><span id="statBestLabel">Best try (luck)</span><span class="tip" id="statBestTip" tabindex="0" role="img" aria-label="Reward of the best try in the latest iteration." data-tip="Reward of the best try in the latest iteration.">ⓘ</span></dt><dd id="statBest" class="empty">—</dd></div>
-              <div class="kpi"><dt>Elapsed<span class="tip" tabindex="0" role="img" aria-label="Real time since training started." data-tip="Real time since training started.">ⓘ</span></dt><dd id="statTime" class="empty">—</dd></div>
+              <div class="kpi"><dt>Elapsed<part-tip>Real time since training started.</part-tip></dt><dd id="statTime" class="empty">—</dd></div>
             </dl>
           </header>
           <span class="fit-foot graph-keys"><span class="key held" id="keyHeld">on new worlds</span><span class="key train" id="keyTrain">average try (training)</span><span class="key faint" id="keyRaw">bold: trend, faint: raw values on new worlds</span></span>
@@ -158,7 +165,7 @@
             </div>
           </header>
           <div class="viewbar">
-            <div class="speed"><span class="lbl"><span class="name">Speed</span><span class="tip" tabindex="0" role="img" aria-label="Replay speed of the tiles. Max skips the replays and trains as fast as possible; pick a speed to watch the latest best. Gentle on CPU also slows training." data-tip="Replay speed of the tiles. Max skips the replays and trains as fast as possible; pick a speed to watch the latest best. Gentle on CPU also slows training.">ⓘ</span></span>
+            <div class="speed"><span class="lbl"><span class="name">Speed</span><part-tip>Replay speed of the tiles. Max skips the replays and trains as fast as possible; pick a speed to watch the latest best. Gentle on CPU also slows training.</part-tip></span>
               <div class="seg" role="radiogroup" aria-label="Playback speed">
                 <label><input type="radio" name="speed" value="1" /><span>1×</span></label>
                 <label><input type="radio" name="speed" value="2" /><span>2×</span></label>
@@ -167,8 +174,8 @@
                 <label><input type="radio" name="speed" value="0" /><span>Max</span></label>
               </div>
             </div>
-            <div class="toggle"><span class="lbl"><label class="name" for="brainOn">Brain</label><span class="tip" tabindex="0" role="img" aria-label="Show the brain of the creature in the tiles, replayed on what the first tile sees. Its connections change as training goes on." data-tip="Show the brain of the creature in the tiles, replayed on what the first tile sees. Its connections change as training goes on.">ⓘ</span></span><input id="brainOn" type="checkbox" role="switch" /></div>
-            <div class="toggle"><span class="lbl"><label class="name" for="gentle">Gentle on CPU</label><span class="tip" tabindex="0" role="img" aria-label="Leaves room for your other programs: one core stays free and the simulation backs off when your computer is busy. Turn off for maximum speed." data-tip="Leaves room for your other programs: one core stays free and the simulation backs off when your computer is busy. Turn off for maximum speed.">ⓘ</span></span><input id="gentle" type="checkbox" role="switch" checked /></div>
+            <div class="toggle"><span class="lbl"><label class="name" for="brainOn">Brain</label><part-tip>Show the brain of the creature in the tiles, replayed on what the first tile sees. Its connections change as training goes on.</part-tip></span><input id="brainOn" type="checkbox" role="switch" /></div>
+            <part-gentle></part-gentle>
             <ul class="legend arena-legend">
               <li><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="#fbbf24" /></svg>Learner</li>
               <li id="legendRival" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" class="rival-dot" /></svg>Rival</li>
@@ -192,11 +199,17 @@
     </main>
     <main class="layout" id="spPage" hidden>
       <aside class="panel">
+        <header class="dock-head">
+          <h2>Self-play</h2>
+          <p>Train a creature against its past selves.</p>
+        </header>
+        <div class="dock-body">
         <form id="spSetup" autocomplete="off" onsubmit="return false">
+          <part-lock-note>Locked while training. Reset to change them.</part-lock-note>
           <fieldset id="spCreature">
             <section class="card">
               <h2>Start from</h2>
-              <p class="preset-desc">A forager. It plays crowd worlds against copies of itself, its own past selves and the Live founders, and learns by PPO.</p>
+              <p class="preset-desc">The creature plays crowd worlds against copies of itself, its own past selves and the Live founders, and learns by Backprop RL (PPO).</p>
               <div class="seg" role="radiogroup" aria-label="Start from">
                 <label><input type="radio" name="spSource" value="founders" checked /><span>Founders</span></label>
                 <label><input type="radio" name="spSource" value="pool" /><span>Seed pool</span></label>
@@ -226,26 +239,26 @@
                 <label><input type="radio" name="spPreset" value="gentle" /><span>Gentle</span></label>
               </div>
               <p id="spPresetDesc" class="preset-desc"></p>
-              <div class="toggle"><span class="lbl"><label class="name" for="spLeagueFounders">Founders in the league</label><span class="tip" tabindex="0" role="img" aria-label="Frozen Live founders as opponents, next to the creature's own past selves. Without them it only meets itself." data-tip="Frozen Live founders as opponents, next to the creature's own past selves. Without them it only meets itself.">ⓘ</span></span><input id="spLeagueFounders" type="checkbox" role="switch" checked /></div>
+              <div class="toggle"><span class="lbl"><label class="name" for="spLeagueFounders">Founders in the league</label><part-tip>Frozen Live founders as opponents, next to the creature's own past selves. Without them it only meets itself.</part-tip></span><input id="spLeagueFounders" type="checkbox" role="switch" checked /></div>
             </section>
             <div id="spForm" class="built"></div>
           </fieldset>
           <section class="card">
-              <div class="toggle"><span class="lbl"><label class="name" for="spGentle">Gentle on CPU</label><span class="tip" tabindex="0" role="img" aria-label="Leaves room for your other programs: fewer helper threads and the run backs off when your computer is busy. Turn off for maximum speed." data-tip="Leaves room for your other programs: fewer helper threads and the run backs off when your computer is busy. Turn off for maximum speed.">ⓘ</span></span><input id="spGentle" type="checkbox" role="switch" checked /></div>
+              <div class="toggle"><span class="lbl"><label class="name" for="spGentle">Gentle on CPU</label><part-tip>Leaves room for your other programs: fewer helper threads and the run backs off when your computer is busy. Turn off for maximum speed.</part-tip></span><input id="spGentle" type="checkbox" role="switch" checked /></div>
           </section>
         </form>
+        </div>
       </aside>
 
       <section class="arena-stage">
         <div class="runbar">
-          <span id="spPhase" class="phase ready" role="status">Ready</span>
           <div class="iter">
             <div class="iter-row"><span class="iter-label">Round</span><span class="iter-num"><span id="spRoundNow">0</span><span class="iter-of"> / <span id="spRoundTotal">-</span></span></span><span id="spSummary" class="env-summary" role="status"></span></div>
             <div class="meter" aria-hidden="true"><span id="spFill"></span></div>
           </div>
-          <details class="save-pop" id="spSavePop">
+          <details class="pop pop-down" id="spSavePop">
             <summary class="secondary">Save</summary>
-            <div class="save-box">
+            <div class="pop-box">
               <label class="name" for="spSaveName">Name</label>
               <input id="spSaveName" type="text" maxlength="60" value="Self-play creature" />
               <div class="seg" role="radiogroup" aria-label="Which creature to save">
@@ -270,14 +283,14 @@
         <section id="spResults" class="card graph-card" hidden>
           <header class="graph-head">
             <div class="headline">
-              <span class="headline-label">Survival against the Live founders<span class="tip" tabindex="0" role="img" aria-label="Share of the episode the creature lives on fixed worlds it never trains on: the four founder environments, alone against the founders, checked every few rounds. The change is against the starting creature." data-tip="Share of the episode the creature lives on fixed worlds it never trains on: the four founder environments, alone against the founders, checked every few rounds. The change is against the starting creature.">ⓘ</span></span>
+              <span class="headline-label">Survival against the Live founders<part-tip>Share of the episode the creature lives on fixed worlds it never trains on: the four founder environments, alone against the founders, checked every few rounds. The change is against the starting creature.</part-tip></span>
               <span id="spHeld" class="headline-value empty">—</span>
               <span class="headline-sub">started at <b id="spStartHeld">—</b> · best <b id="spBestHeld">—</b><span id="spBestAt"></span></span>
             </div>
             <dl class="kpis">
-              <div class="kpi train"><dt>Main life<span class="tip" tabindex="0" role="img" aria-label="Share of each training episode the creature's bodies live, averaged over the latest round's worlds. This is what training rewards, and it can rise while the held-out score does not." data-tip="Share of each training episode the creature's bodies live, averaged over the latest round's worlds. This is what training rewards, and it can rise while the held-out score does not.">ⓘ</span></dt><dd id="spShare" class="empty">—</dd></div>
-              <div class="kpi"><dt>Updates<span class="tip" tabindex="0" role="img" aria-label="Gradient updates of the creature so far, one per round." data-tip="Gradient updates of the creature so far, one per round.">ⓘ</span></dt><dd id="spUpdates" class="empty">—</dd></div>
-              <div class="kpi"><dt>Elapsed<span class="tip" tabindex="0" role="img" aria-label="Time spent playing and learning rounds." data-tip="Time spent playing and learning rounds.">ⓘ</span></dt><dd id="spTime" class="empty">—</dd></div>
+              <div class="kpi train"><dt>Main life<part-tip>Share of each training episode the creature's bodies live, averaged over the latest round's worlds. This is what training rewards, and it can rise while the held-out score does not.</part-tip></dt><dd id="spShare" class="empty">—</dd></div>
+              <div class="kpi"><dt>Updates<part-tip>Gradient updates of the creature so far, one per round.</part-tip></dt><dd id="spUpdates" class="empty">—</dd></div>
+              <div class="kpi"><dt>Elapsed<part-tip>Time spent playing and learning rounds.</part-tip></dt><dd id="spTime" class="empty">—</dd></div>
             </dl>
           </header>
           <span class="fit-foot graph-keys"><span class="key held">held-out check</span><span class="key train">training rounds</span><span class="key faint">bold: trend, faint: raw values, dashed: the start</span></span>
@@ -288,10 +301,10 @@
             <div id="spEnvBars" class="sp-bars sp-env-bars"></div>
           </div>
           <div class="sp-charts">
-            <figure class="sp-chart"><figcaption>Life share<span class="tip" tabindex="0" role="img" aria-label="Share of the episode lived. Training: the main creature in the self-play worlds. Held-out: alone in the founder environments." data-tip="Share of the episode lived. Training: the main creature in the self-play worlds. Held-out: alone in the founder environments.">ⓘ</span></figcaption><canvas id="spChartShare" aria-label="Life share over rounds, training and held-out"></canvas></figure>
+            <figure class="sp-chart"><figcaption>Life share<part-tip>Share of the episode lived. Training: the main creature in the self-play worlds. Held-out: alone in the founder environments.</part-tip></figcaption><canvas id="spChartShare" aria-label="Life share over rounds, training and held-out"></canvas></figure>
             <figure class="sp-chart"><figcaption>Food per minute</figcaption><canvas id="spChartFood" aria-label="Food bites per minute alive over rounds, training and held-out"></canvas></figure>
             <figure class="sp-chart"><figcaption>Poison per minute</figcaption><canvas id="spChartPoison" aria-label="Poison bites per minute alive over rounds, training and held-out"></canvas></figure>
-            <figure class="sp-chart"><figcaption>Kills per minute<span class="tip" tabindex="0" role="img" aria-label="Kills of the main creature's bodies per minute lived, in training only. A rise means it learned to farm kills." data-tip="Kills of the main creature's bodies per minute lived, in training only. A rise means it learned to farm kills.">ⓘ</span></figcaption><canvas id="spChartKills" aria-label="Kills per minute over rounds, training"></canvas></figure>
+            <figure class="sp-chart"><figcaption>Kills per minute<part-tip>Kills of the main creature's bodies per minute lived, in training only. A rise means it learned to go after others.</part-tip></figcaption><canvas id="spChartKills" aria-label="Kills per minute over rounds, training"></canvas></figure>
           </div>
         </section>
         <section id="spLeagueCard" class="card sp-league" hidden>

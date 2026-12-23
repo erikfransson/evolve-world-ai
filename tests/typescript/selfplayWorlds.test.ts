@@ -21,6 +21,7 @@ describe("selfplayWorlds", () => {
     expect(LIVE_RULES.eco.thinkEvery).toBe(liveConfig.eco.thinkEvery);
     expect(LIVE_RULES.creature.rayCost).toBe(liveConfig.creature.rayCost);
     expect(LIVE_RULES.creature.neuronCost).toBe(liveConfig.creature.neuronCost);
+    expect(LIVE_RULES.creature.thrustCost).toBe(liveConfig.creature.thrustCost);
   });
 
   it("draws are deterministic and carry the Live rules in the config", () => {
@@ -30,6 +31,7 @@ describe("selfplayWorlds", () => {
       expect(c.world.poisonDamage).toBe(50);
       expect(c.eco.collisionDamage).toBe(true);
       expect(c.creature.rayCost).toBe(0.01);
+      expect(c.creature.thrustCost).toBe(3);
       expect(REGIMES).toContain(regimeOf(r.length));
     }
   });

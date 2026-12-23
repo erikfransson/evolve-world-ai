@@ -5,7 +5,7 @@
 //        [--founders all|none|ID,ID] [--evolved FILE:REALM,FILE:REALM] [--evolved-per 2] [--single] [--crowd N] [--seconds S]
 //        [--gamma 0.9997] [--lambda 0.995] [--sample-cap 16384] [--return-norm] [--epochs 2] [--minibatch 256] [--lr 0.003] [--critic-lr 0.003] [--hidden 32]
 //        [--every-tick 1] [--food-reward 0] [--energy-shaping 0] [--energy-reward 0] [--poison-cost 0.15] [--kill-reward 0] [--kill-scope all|hunt] [--end-energy 0.5] [--end-bootstrap on|off] [--critic-time on|off] [--hunt-prey LO,HI] [--hunt-decoy LO,HI] [--entropy 0] [--lr-decay 0 --lr-end 1] [--anchor 0] [--widen N] [--rays N --ray-spread S [--ray-length L]] [--log-std-min -1] [--memory-actions off|on] [--critic-warmup 0] [--eval-every 0 --eval-seeds 16 --eval-set founders|validation --best FILE] [--avg-every N --avg-keep K] [--snapshot-every 250] [--threads 1] [--state FILE] [--ckpt N,N --ckpt-dir DIR] [--chunk SECONDS] [--log FILE.jsonl] [--out learner.json]
-// --from as rlTrain (founder:ID is a name of public/live-founders.json). The league holds main (trained), the history snapshots and the --founders
+// --from as rlTrain. The league holds main (trained), the history snapshots and the --founders
 // (default all) and --evolved creatures as frozen members; --evolved reads the groups of a saveCreatures.ts output (the first --evolved-per of each realm).
 // --single is control C: one main body per world learns, the other main bodies play the same stochastic policy
 // as a second group whose samples are dropped, so the world, its end and the payoff rows are those of the shared run.
@@ -37,18 +37,18 @@
 // --eval-set validation checks on the generated Founders-like family of sim/rl/validationEnvs.ts (its own seeds, --eval-seeds per env) instead of the Founders envs (default).
 // World seeds are a function of --seed and the world counter (below HELD_BASE), so a run is deterministic and a resumed run equals an uninterrupted one.
 
-import { createCriticOffload } from "./worker/criticHelper.ts";
-import type { CriticOffload } from "./sim/rl/criticOffload.ts";
+import type { LeaguePool } from "./worker/leaguePool.ts";
+import { createLeaguePool, createNodeCriticRunner } from "./worker/nodePool.ts";
+import type { CriticRunner } from "./sim/rl/criticTrain.ts";
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { fail, finiteNumber, loadLibraryFile, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
+import { pathToFileURL } from "node:url";
+import { DEFAULT_FOUNDERS, fail, finiteNumber, loadPoolFile, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import { parseFounders } from "./live/founders.ts";
 import { layerSizes, genomeLength } from "./sim/brain.ts";
-import { BLANK_ENV, poolLearner } from "./sim/rl/env.ts";
-import type { Learner, Library } from "./sim/rl/env.ts";
-import { DESIGN_PANEL, designLearner } from "./sim/rl/designPanel.ts";
+import type { Learner } from "./sim/rl/env.ts";
 import { checkLearner, serialiseLearner, withFounders } from "./sim/rl/library.ts";
+import { checkPlan } from "./sim/rl/validate.ts";
 import { widenLearner } from "./sim/rl/widen.ts";
 import { growSight } from "./sim/rl/sight.ts";
 import { SURVIVAL_REWARD } from "./sim/rl/crowdRollout.ts";
@@ -56,29 +56,17 @@ import { standings } from "./sim/rl/league.ts";
 import type { League } from "./sim/rl/league.ts";
 import { assertSameSettings } from "./sim/rl/resume.ts";
 import { CORE_DEFAULTS, SelfPlayCore, splitBodies } from "./sim/rl/selfplayCore.ts";
-import type { CoreOptions, CoreState, CrowdPool, FixedMember, RoundLog } from "./sim/rl/selfplayCore.ts";
-import { EVAL_SEED_OFFSET, EVAL_SETS, evalEnvs, evalSeedBase, foundersScores } from "./sim/rl/heldScore.ts";
-import type { EvalSet, HeldScore } from "./sim/rl/heldScore.ts";
+import type { CoreOptions, CoreState, FixedMember, RoundLog } from "./sim/rl/selfplayCore.ts";
+import { EVAL_SEED_OFFSET, EVAL_SETS, heldEpisodes, scoreOfRows } from "./sim/rl/heldScore.ts";
+import type { EvalSet } from "./sim/rl/heldScore.ts";
 import { LOG_STD_RANGE } from "./sim/rl/ppo.ts";
-import { ALL_REGIMES, REGIMES, configFor, draw } from "./sim/rl/selfplayWorlds.ts";
+import { ALL_REGIMES, LIVE_RULES, REGIMES, configFor, draw } from "./sim/rl/selfplayWorlds.ts";
 import type { Regime } from "./sim/rl/selfplayWorlds.ts";
 import { parseCkpts, writeFileAtomic } from "./rlResume.ts";
-import { loadLearners, scoreEnvs } from "./t11Bench.ts";
-import { createLeaguePool } from "./worker/leaguePool.ts";
+import { resolveLearner } from "./learnerSpec.ts";
 
-const FOUNDERS_FILE = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
-
-export type { CrowdPool, RoundLog };
+export type { RoundLog };
 export { EVAL_SEED_OFFSET, splitBodies };
-
-let heldLibrary: Library | null = null;
-
-// Founders-env (or validation family) scores of a learner on the held-out check's seeds, against the founder rivals as t11Bench plays them.
-export async function heldOutScore(l: Learner, seeds: number, threads: number, set: EvalSet = "founders", library?: Library): Promise<HeldScore> {
-  const envs = evalEnvs(set);
-  const [g] = await scoreEnvs([l], envs, seeds, threads, null, library ?? (heldLibrary ??= loadLibraryFile(undefined)), EVAL_SEED_OFFSET, evalSeedBase(set));
-  return foundersScores(g!, envs);
-}
 
 // The new options join the resume settings only when set, so states saved before they existed still resume.
 const OPTIONAL_DEFAULTS = { widen: 0, rays: 0, raySpread: 0, rayLength: 0, endBootstrap: true, criticTime: true, endEnergy: SURVIVAL_REWARD.endEnergy, huntPrey: undefined, huntDecoy: undefined, killScope: "all", killReward: 0, lrDecay: 0, lrEnd: 1, anchor: 0, evalEvery: 0, evalSeeds: 16, avgEvery: 0, avgKeep: 0, evalSet: "founders", memoryActions: false, criticWarmup: 0 } as const;
@@ -107,7 +95,7 @@ export interface SelfPlayOptions extends CoreOptions {
 }
 
 export const DEFAULT_OPTIONS: SelfPlayOptions = {
-  ...CORE_DEFAULTS, from: "founder:grazer", rounds: 200, founders: "all", evolved: "", evolvedPer: 2, ckpt: [], chunk: 0, foundersFile: FOUNDERS_FILE, threads: 1, evalSet: "founders", widen: 0, rays: 0, raySpread: 0, rayLength: 0,
+  ...CORE_DEFAULTS, from: "founder:grazer", rounds: 200, founders: "all", evolved: "", evolvedPer: 2, ckpt: [], chunk: 0, foundersFile: DEFAULT_FOUNDERS, threads: 1, evalSet: "founders", widen: 0, rays: 0, raySpread: 0, rayLength: 0,
 };
 
 export interface SelfPlayResult {
@@ -120,21 +108,8 @@ export interface SelfPlayResult {
   stopped: "rounds" | "chunk" | "ckpt";
 }
 
-export function startLearner(from: string, foundersFile: string, poolFile?: string): Learner {
-  const [kind, arg] = from.split(/:(.*)/);
-  if (kind === "pool") {
-    const pool = loadPoolFile(poolFile) ?? fail("--from pool:N needs a pool file");
-    const e = pool[Number(arg)] ?? fail(`no pool entry ${arg}`);
-    return poolLearner(BLANK_ENV, e);
-  }
-  if (kind === "design") {
-    const d = DESIGN_PANEL.find((x) => x.id === arg) ?? fail(`no design "${arg}"`);
-    return designLearner(d);
-  }
-  if (kind === "founder") return loadLearners(from, foundersFile)[0]!.learner;
-  if (kind === "file") return loadLearners(arg!, foundersFile)[0]!.learner;
-  return fail("--from must be founder:ID, file:PATH, pool:N or design:ID");
-}
+export const startLearner = (from: string, founders: string, poolFile?: string): Learner =>
+  resolveLearner(from, { pool: from.startsWith("pool:") ? loadPoolFile(poolFile) : null, founders }).learner;
 
 // The start learner, widened and with its sight grown when asked; deterministic in the options, so a resume rebuilds the same start.
 function grownStart(o: SelfPlayOptions): Learner {
@@ -143,7 +118,8 @@ function grownStart(o: SelfPlayOptions): Learner {
   if (o.widen > 0) start = widenLearner(start, o.widen, config, o.seed);
   if (o.rays > 0) start = growSight(start, o.rays, o.raySpread, config, o.rayLength > 0 ? o.rayLength : undefined);
   else if (o.raySpread > 0 || o.rayLength > 0) fail("--ray-spread and --ray-length need --rays");
-  return start;
+  const plan = checkPlan(start.plan); // the rule every loader applies: a run outside it could not resume, and no tool would read its learner
+  return typeof plan === "string" ? fail(`the grown start does not fit the plan limits: ${plan}`) : start;
 }
 
 // Frozen league members from --founders and --evolved (ids founder:ID and evolved:REALM:k).
@@ -170,32 +146,32 @@ function fixedMembers(o: SelfPlayOptions): FixedMember[] {
   return out;
 }
 
-// threads 1 plays inline, more use worker_threads (worker/leaguePool.ts); a pool given by the caller is left open.
-export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, given?: CrowdPool): Promise<SelfPlayResult> {
+// threads 1 plays inline, more use worker_threads; a pool given by the caller is left open.
+export async function runSelfPlay(opts: Partial<SelfPlayOptions> = {}, given?: LeaguePool): Promise<SelfPlayResult> {
   const o: SelfPlayOptions = { ...DEFAULT_OPTIONS, ...opts };
   const pool = given ?? createLeaguePool(o.threads);
-  const off = o.threads >= 2 ? createCriticOffload() : null; // the update's critic half runs on its own thread while the league helpers idle
+  const critic = createNodeCriticRunner(o.threads);
   try {
-    return await runRounds(o, pool, off);
+    return await runRounds(o, pool, critic);
   } finally {
-    off?.close();
+    critic?.close();
     if (!given) pool.close();
   }
 }
 
-async function runRounds(o: SelfPlayOptions, pool: CrowdPool, off: CriticOffload | null): Promise<SelfPlayResult> {
+async function runRounds(o: SelfPlayOptions, pool: LeaguePool, critic: CriticRunner | null): Promise<SelfPlayResult> {
   const start = grownStart(o);
   const glen = (plan: Learner["plan"]): number => genomeLength(layerSizes(configFor(draw("plains", 1)), plan));
-  const library = withFounders({}, parseFounders(JSON.parse(readFileSync(o.foundersFile, "utf8")))); // the check's founder rivals are the Live founders, as in t11Bench (an empty library plays random rivals)
+  pool.setAssets({ pool: null, library: withFounders({}, parseFounders(JSON.parse(readFileSync(o.foundersFile, "utf8")))) }); // the check's founder rivals are the Live founders, as in t11Bench (an empty library plays random rivals)
   const hooks = {
-    score: (l: Learner, seeds: number) => heldOutScore(l, seeds, o.threads, o.evalSet, library),
+    score: async (l: Learner, seeds: number) => scoreOfRows(await pool.episodes(heldEpisodes(l, seeds, EVAL_SEED_OFFSET, o.evalSet)), seeds, o.evalSet),
     onBest: (l: Learner) => { if (o.best) writeFileAtomic(resolve(o.best), JSON.stringify(serialiseLearner(l)) + "\n"); },
   };
   const core = new SelfPlayCore(o, start, fixedMembers(o), pool, hooks);
-  core.ppo.setCriticOffload(off);
+  core.ppo.critic.setRunner(critic);
   const members = core.league.members.map((m) => m.id);
   let cpu = 0;
-  const settings: Record<string, unknown> = { ...o, state: undefined, ckpt: undefined, ckptDir: undefined, chunk: undefined, log: undefined, rounds: undefined, quiet: undefined, best: undefined, regimes: [...o.regimes], plan: start.plan, genomeLength: start.genome.length, league: core.league.config, members };
+  const settings: Record<string, unknown> = { ...o, state: undefined, ckpt: undefined, ckptDir: undefined, chunk: undefined, log: undefined, rounds: undefined, quiet: undefined, best: undefined, regimes: [...o.regimes], plan: start.plan, genomeLength: start.genome.length, league: core.league.config, members, rules: LIVE_RULES };
   for (const [k, v] of Object.entries(OPTIONAL_DEFAULTS)) if (settings[k] === v || ((k === "evalSeeds" || k === "evalSet") && !o.evalEvery)) delete settings[k];
   if (o.state && existsSync(o.state)) {
     const saved = JSON.parse(readFileSync(o.state, "utf8")) as CoreState & { settings: unknown; cpu: number };
@@ -210,7 +186,8 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool, off: CriticOffload
     }
     cpu = saved.cpu;
   }
-  const save = (): void => {
+  const save = async (): Promise<void> => {
+    await core.ppo.critic.settle();
     if (!o.state) return;
     writeFileAtomic(o.state, JSON.stringify({ settings, ...core.save(), cpu }));
   };
@@ -252,9 +229,9 @@ async function runRounds(o: SelfPlayOptions, pool: CrowdPool, off: CriticOffload
     if (log.heldOut && !o.quiet) console.log(`held-out after ${log.updates} updates: survival ${log.heldOut.survival.toFixed(3)}${log.best ? " (best)" : ""}`);
     if (!o.quiet && (log.round % 10 === 0 || log.round === 1)) console.log(`round ${log.round}: ${log.samples} samples, main life ${log.mainLife.toFixed(1)} s (${(100 * log.mainLifeShare).toFixed(0)}% of T), poison ${log.poison.toFixed(2)}, ${log.wall.toFixed(1)} s (${cpu.toFixed(0)} s CPU)`);
     writeCkpts(before);
-    if (core.round % 25 === 0) save();
+    if (core.round % 25 === 0) await save();
   }
-  save();
+  await save();
   return { logs, rounds: core.round, cpu, learner: core.learner(), league: core.league, worldCounter: core.save().worldCounter, stopped };
 }
 

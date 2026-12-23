@@ -1,4 +1,4 @@
-import type { Learner, Library } from "./env.ts";
+import type { EnvSpec, Learner, Library } from "./env.ts";
 import { ENVS } from "./envs.ts";
 import { METRICS, TRANSFER_BASE, summarise, transferEpisode } from "./transfer.ts";
 import { VALIDATION_SEED_BASE, validationEnvs } from "./validationEnvs.ts";
@@ -46,19 +46,26 @@ export const EVAL_SETS: readonly EvalSet[] = ["founders", "validation"];
 export const evalEnvs = (set: EvalSet): BatteryEnv[] => (set === "validation" ? validationEnvs() : foundersEnvs());
 export const evalSeedBase = (set: EvalSet): number => (set === "validation" ? VALIDATION_SEED_BASE : TRANSFER_BASE);
 
-// On this thread. The result equals scoreEnvs of t11Bench with the same seeds and offset, whatever its thread count.
-export function heldScore(learner: Learner, seeds: number, pool: readonly PoolEntry[] | null, library: Library, offset = EVAL_SEED_OFFSET, set: EvalSet = "founders"): HeldScore {
+// One held-out episode; its row of metrics is a pure function of it, so the episodes may play on any thread.
+export interface HeldEpisode {
+  learner: Learner;
+  env: EnvSpec;
+  seed: number;
+}
+export type MetricRow = Record<Metric, number>;
+
+// The check's episodes, env by env.
+export const heldEpisodes = (learner: Learner, seeds: number, offset = EVAL_SEED_OFFSET, set: EvalSet = "founders"): HeldEpisode[] =>
+  evalEnvs(set).flatMap(({ env }) => Array.from({ length: seeds }, (_, k) => ({ learner, env, seed: evalSeedBase(set) + offset + k })));
+
+// The score from the rows of heldEpisodes, in their order.
+export function scoreOfRows(rows: readonly MetricRow[], seeds: number, set: EvalSet = "founders"): HeldScore {
   const envs = evalEnvs(set);
-  const used = Array.from({ length: seeds }, (_, k) => evalSeedBase(set) + offset + k);
-  const g: GenomeResult = {
-    name: "0",
-    source: "",
-    envs: Object.fromEntries(
-      envs.map((e) => {
-        const rows = used.map((s) => transferEpisode(e.env, learner, s, pool, library));
-        return [e.env.id, Object.fromEntries(METRICS.map((m) => [m, rows.map((r) => r[m])])) as PerSeed];
-      }),
-    ),
-  };
-  return foundersScores(g, envs);
+  const perSeed = (e: number): PerSeed => Object.fromEntries(METRICS.map((m) => [m, rows.slice(e * seeds, (e + 1) * seeds).map((r) => r[m])])) as PerSeed;
+  return foundersScores({ name: "0", source: "", envs: Object.fromEntries(envs.map((e, i) => [e.env.id, perSeed(i)])) }, envs);
+}
+
+// On this thread. The result equals LeaguePool.episodes' and scoreEnvs' on the same seeds, whatever their thread count.
+export function heldScore(learner: Learner, seeds: number, pool: readonly PoolEntry[] | null, library: Library, offset = EVAL_SEED_OFFSET, set: EvalSet = "founders"): HeldScore {
+  return scoreOfRows(heldEpisodes(learner, seeds, offset, set).map((e) => transferEpisode(e.env, e.learner, e.seed, pool, library)), seeds, set);
 }

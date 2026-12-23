@@ -44,8 +44,8 @@ describe("The Inland Sea map", () => {
       expect(d.y).toBeLessThanOrEqual(SEA.height);
       expect(d.r).toBeLessThanOrEqual(380);
     }
-    expect(map.stats.mud).toBeGreaterThan(0.05);
-    expect(map.stats.firm).toBeGreaterThan(0.02);
+    expect(map.stats!.mud).toBeGreaterThan(0.05);
+    expect(map.stats!.firm).toBeGreaterThan(0.02);
     expect(map.ground.bytes + w.bytes).toBeLessThan(1_100_000);
   });
 

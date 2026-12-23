@@ -10,6 +10,7 @@ import type { Value } from "./tunables.ts";
 import { createNodeThinkPool } from "../../src/typescript/src/worker/nodePool.ts";
 import { LiveWorld, runTicks } from "./liveWorld.ts";
 import { startPublic } from "./public.ts";
+import { seedShippedMap } from "./shippedMap.ts";
 import { Saves, copiesProblem, openWorld } from "./saves.ts";
 import { StateStore } from "./state.ts";
 
@@ -44,6 +45,10 @@ const pool = parsePool(JSON.parse(readFileSync(poolFile, "utf8"))).entries;
 if (!Number.isInteger(threads) || threads < 0 || threads > 16) throw new Error("LIVE_THREADS must be an integer from 0 to 16");
 const founders = startup("founders file checked", () => loadPools(poolsFile, loadFounders(foundersFile), process.env.LIVE_FOUNDER_POOLS_FILE !== undefined)); // checked on every start, so a bad file shows at once
 console.log(`founder pools: ${founders.some((f) => f.pool) ? founders.map((f) => `${f.name} ${f.pool?.length ?? 0}`).join(", ") : "none"} (${poolsFile})`);
+if (liveConfig.world.map) {
+  const why = startup("map file read", () => seedShippedMap(liveConfig.world.map!)); // a file that does not fit is no failure: the map is built below, only slower
+  if (why !== null) console.warn(`the shipped map file is not used, the map is built here: ${why}`);
+}
 const live = startup(`world built (${liveConfig.world.map || "random map"}, ${liveConfig.world.width} x ${liveConfig.world.height})`, () => new LiveWorld(liveConfig, pool, threads > 0 ? createNodeThinkPool(threads) : null));
 // On a map with regions every founder needs a home; refused here, so an admin reset cannot leave a world that no start can seed.
 if (live.seedGroups(founders.length) < founders.length) throw new Error(`${founders.length} founders but the map has ${live.seedGroups(founders.length)} home regions`);

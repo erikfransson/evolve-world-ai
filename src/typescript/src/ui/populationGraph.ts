@@ -1,11 +1,8 @@
 import type { EcoConfig } from "../sim/ecoConfig.ts";
 import { seasonFactor } from "../sim/ecoConfig.ts";
 import { fitCanvas, graphFont } from "./canvas.ts";
-import { AXIS, FOOD, LABEL } from "./palette.ts";
+import { themeColors } from "./themeColors.ts";
 
-const POP_COLOR = "#fbbf24";
-const WINTER_BAND = "rgba(150, 190, 235, 0.22)";
-const SEASON_CURVE = "rgba(150, 190, 235, 0.75)"; // food multiplier, 0 to 1 over the full graph height
 const PAD = { left: 40, right: 40, top: 16, bottom: 19 }; // CSS px
 
 export interface PopulationSample {
@@ -64,15 +61,16 @@ export class PopulationGraph {
     });
   }
 
+  // Winter bands, and the food multiplier as a line from 0 to 1 over the full graph height.
   private drawSeasons(eco: EcoConfig["eco"], end: number, w: number, h: number): void {
     const ctx = this.ctx;
     const mid = (1 + eco.winterFood) / 2;
     const steps = Math.max(2, Math.round(w / 2));
     const x = (i: number): number => PAD.left + (i / steps) * w;
     const f = (i: number): number => seasonFactor(eco, (i / steps) * end);
-    ctx.fillStyle = WINTER_BAND;
+    ctx.fillStyle = themeColors().winterBand;
     for (let i = 0; i < steps; i++) if (f(i + 0.5) < mid) ctx.fillRect(x(i), PAD.top, x(i + 1) - x(i), h);
-    ctx.strokeStyle = SEASON_CURVE;
+    ctx.strokeStyle = themeColors().winterLine;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     for (let i = 0; i <= steps; i++) ctx.lineTo(x(i), PAD.top + h - f(i) * h);
@@ -87,6 +85,7 @@ export class PopulationGraph {
     const w = this.canvas.clientWidth - PAD.left - PAD.right;
     const h = this.canvas.clientHeight - PAD.top - PAD.bottom;
     if (w <= 0 || h <= 0) return;
+    const c = themeColors();
     const s = this.samples;
     const end = s.length > 0 ? Math.max(1, s[s.length - 1]!.time) : 1;
     let popTop = 1;
@@ -103,14 +102,14 @@ export class PopulationGraph {
 
     ctx.font = graphFont();
     if (s.length === 0) {
-      ctx.fillStyle = LABEL;
+      ctx.fillStyle = c.label;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("Waiting for data", PAD.left + w / 2, PAD.top + h / 2);
       return;
     }
     ctx.lineWidth = 1;
-    ctx.strokeStyle = AXIS;
+    ctx.strokeStyle = c.axis;
     ctx.beginPath();
     ctx.moveTo(PAD.left, PAD.top);
     ctx.lineTo(PAD.left, PAD.top + h);
@@ -125,13 +124,13 @@ export class PopulationGraph {
         ctx.fillText(compact(speciesTop[k]!), PAD.left - 4, PAD.top - 4 + 13 * k);
       });
     } else {
-      ctx.fillStyle = POP_COLOR;
+      ctx.fillStyle = c.gold;
       ctx.fillText(compact(popTop), PAD.left - 4, PAD.top - 4);
     }
     ctx.textAlign = "left";
-    ctx.fillStyle = FOOD;
+    ctx.fillStyle = c.food;
     ctx.fillText(compact(foodTop), PAD.left + w + 4, PAD.top - 4);
-    ctx.fillStyle = LABEL;
+    ctx.fillStyle = c.label;
     ctx.fillText("0 s", PAD.left, PAD.top + h + 3);
     ctx.textAlign = "right";
     ctx.fillText(formatAxisTime(end), PAD.left + w, PAD.top + h + 3);
@@ -145,8 +144,8 @@ export class PopulationGraph {
       if (s.length === 1) ctx.lineTo(px(s[0]!.time) + 1, py(value(s[0]!), top));
       ctx.stroke();
     };
-    line(FOOD, foodTop, (p) => p.food);
+    line(c.food, foodTop, (p) => p.food);
     if (perSpecies) this.speciesColors.forEach((color, k) => line(color, speciesTop[k]!, (p) => p.species?.[k] ?? 0));
-    else line(POP_COLOR, popTop, (p) => p.population);
+    else line(c.gold, popTop, (p) => p.population);
   }
 }

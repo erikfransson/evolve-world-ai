@@ -228,8 +228,8 @@ export function beginFrame(ctx: CanvasRenderingContext2D, config: SimConfig, ful
   const f = frame;
   if (cam) {
     f.scale = cam.zoom;
-    f.offsetX = cw / 2 + cam.focusX - cam.cx * cam.zoom;
-    f.offsetY = ch / 2 + cam.focusY - cam.cy * cam.zoom;
+    f.offsetX = cw / 2 - cam.cx * cam.zoom;
+    f.offsetY = ch / 2 - cam.cy * cam.zoom;
   }
   f.px = 1 / f.scale;
   f.creatureR = config.creature.radius;

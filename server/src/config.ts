@@ -47,6 +47,7 @@ liveConfig.eco.collisionDamage = true;
 liveConfig.eco.killEnergy = 5; // a kill also gives this much energy, on top of the loser's (Erik, 2026-10-17: at 25 the Juggernaut took over, tuning-notes)
 liveConfig.creature.neuronCost = 0.0025; // half-price brains and eyes (Ecosystem 0.005 and 0.02) so all three founders can last (Erik, 2026-10-29, docs/tuning-notes.md)
 liveConfig.creature.rayCost = 0.01;
+liveConfig.creature.thrustCost = 3; // the Ecosystem has 4, where standing still and spinning paid better than moving (Erik, 2026-12-23, docs/tuning-notes.md)
 liveConfig.eco.maxPopulation = MAX_POPULATION; // bounds the frame size; room() admits fewer viewers as frames grow, so the upload budget holds
 // Off (Erik, 2026-11-11: less food instead, see foodMaxDensity). The admin can set 1 to 100: a creature at that many times its own birth energy
 // stops eating until it spends some, made for a world held at its cap where nobody starved (2026-11-10 production: 4900 for a day, one

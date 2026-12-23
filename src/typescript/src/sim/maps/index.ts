@@ -14,7 +14,7 @@ export const mapSpec = (name: string): MapSpec | undefined => (Object.hasOwn(MAP
 
 const built = new Map<string, BuiltMap>();
 
-// The built map of a known name; throws for an unknown one.
+// The built map of a known name; throws for an unknown one. Its paint grid is made when something first reads weights.paint.
 export function builtMap(name: string): BuiltMap {
   const spec = mapSpec(name);
   if (!spec) throw new Error(`unknown map "${name}"`);
@@ -63,7 +63,8 @@ export function builtHash(name: string): string {
   const b = builtMap(name);
   const spec = mapSpec(name)!;
   const parts = packMap(new Terrain(b.rock, b.ground, spec.width, spec.height, b.weights))!;
-  return hex([parts.ground, parts.food, parts.poison, new Uint8Array(parts.rock.buffer), ...(parts.paint ? [parts.paint] : []), ...(parts.winter ? [parts.winter] : [])].reduce(fnv, 0x811c9dc5));
+  const paint = b.weights.paint; // not in the packed parts: the hash covers it
+  return hex([parts.ground, parts.food, parts.poison, new Uint8Array(parts.rock.buffer), ...(paint ? [paint] : []), ...(parts.winter ? [parts.winter] : [])].reduce(fnv, 0x811c9dc5));
 }
 
 registerMaps({ spec: mapSpec, built: builtMap });

@@ -9,15 +9,14 @@
 
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { fail, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
+import { pathToFileURL } from "node:url";
+import { DEFAULT_FOUNDERS, fail, positiveInt, prepareOut, strictArgs } from "./cliArgs.ts";
 import { AGGR_DEFAULTS, FULL, LOW, SCRIPTS, randomBrain, runProbe } from "./sim/rl/aggrProbe.ts";
 import type { AggrMetrics, AggrSetup, Driver } from "./sim/rl/aggrProbe.ts";
 import { CROWD_DEFAULTS, runCrowd } from "./sim/rl/aggrCrowd.ts";
 import type { CrowdMetrics } from "./sim/rl/aggrCrowd.ts";
-import { loadLearners } from "./t11Bench.ts";
+import { loadLearners } from "./learnerSpec.ts";
 
-const DEFAULT_FOUNDERS = fileURLToPath(new URL("../public/live-founders.json", import.meta.url));
 const FOUNDER_NAMES = ["Juggernaut", "Rammer", "Oracle", "Grazer", "Gentle Grazer", "Pathfinder"];
 
 function drivers(spec: string, foundersFile: string): { name: string; driver: Driver }[] {

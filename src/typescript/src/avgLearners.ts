@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { fail, prepareOut, strictArgs } from "./cliArgs.ts";
 import { averageLearners } from "./sim/rl/average.ts";
 import { serialiseLearner } from "./sim/rl/library.ts";
-import { loadLearners } from "./t11Bench.ts";
+import { loadLearners } from "./learnerSpec.ts";
 
 function main(): void {
   const { values, positionals } = strictArgs({ args: process.argv.slice(2), allowPositionals: true, options: { out: { type: "string" } } });

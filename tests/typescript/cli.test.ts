@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DEFAULT_CONFIG, overrideConfig, withOverrides } from "../../src/typescript/src/sim/config.ts";
 import { Evolution } from "../../src/typescript/src/sim/evolution.ts";
@@ -153,6 +153,21 @@ describe("RL CLI option checks", () => {
     const r = await run("rlGrad", "--from", "random:1", "--logstd-min", v);
     expect(r.code).toBe(1);
     expect(r.err).toContain("--logstd-min");
+  });
+  it.each([["--widen", "40"], ["--rays", "18", "--ray-spread", "5.2984142857"]])("selfPlay refuses a grown start no loader would read (%s %s)", async (...grow) => {
+    const out = resolve(scratchDir(), "l.json");
+    const r = await run("selfPlay", ...grow, "--rounds", "1", "--worlds", "1", "--crowd", "4", "--seconds", "3", "--regimes", "plains", "--out", out);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/^error: the grown start does not fit the plan limits: (hiddenLayers|rayCount)/m);
+    expect(existsSync(out)).toBe(false);
+  });
+  it.each(["rlTrain", "rlGrad"])("%s names a pool entry that does not exist instead of crashing", async (script) => {
+    for (const from of ["pool:99999", "pool"]) {
+      const r = await run(script, "--from", from, "--iters", "1");
+      expect(r.code).toBe(1);
+      expect(r.err).toMatch(/^error: /m);
+      expect(r.err).not.toContain("TypeError");
+    }
   });
   it.each([["rlGrad", "6k"], ["rlGrad", "1.5"], ["rlGrad", "0"], ["rlTrain", "6k"], ["rlTrain", "-3"]])("%s rejects --ckpt %s", async (script, v) => {
     const r = await run(script, `--ckpt=${v}`, "--ckpt-dir", scratchDir(), "--iters", "1");

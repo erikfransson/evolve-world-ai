@@ -3,6 +3,7 @@ import type { EngineConfig } from "../sim/config.ts";
 import { PLAN_LIMITS } from "../sim/rl/validate.ts";
 import { MAP_DENSITY_MAX, PATCH_SIZE_RANGE } from "../sim/terrain.ts";
 import { escapeAttr } from "./page.ts";
+import { tip } from "./pageParts.ts";
 
 // Settings forms: one table drives the markup, the config read and the fill, so a field is declared once.
 // C is the config a page edits (Trials' SimConfig, the Ecosystem's EcoConfig).
@@ -183,13 +184,16 @@ export function syncSlider(input: HTMLInputElement): void {
   if (out) out.textContent = (FORMATS[out.dataset.fmt ?? ""] ?? String)(sliderValue(input));
 }
 
+// A die face, in the page's line style.
+const DICE = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.5" /><g fill="currentColor"><circle cx="7" cy="7" r="1.3" /><circle cx="13" cy="13" r="1.3" /><circle cx="10" cy="10" r="1.3" /><circle cx="13" cy="7" r="1.3" /><circle cx="7" cy="13" r="1.3" /></g></svg>';
+
 const label = <C>(f: Base<C>): string =>
-  `<span class="lbl"><label class="name" for="${f.id}">${f.label}</label><span class="tip" tabindex="0" role="img" aria-label="${escapeAttr(f.tip)}" data-tip="${escapeAttr(f.tip)}">ⓘ</span></span>`;
+  `<span class="lbl"><label class="name" for="${f.id}">${f.label}</label>${tip(escapeAttr(f.tip))}</span>`;
 
 function fieldHtml<C>(f: Field<C>): string {
   if (f.kind === "toggle") return `<div class="toggle">${label(f)}<input id="${f.id}" type="checkbox" role="switch" /></div>`;
   if (f.kind === "seed") {
-    return `<div class="field"><div class="row">${label(f)}</div><div class="seed-row"><input id="seed" type="number" step="1" min="0" /><button id="dice" class="icon" type="button" title="Random seed" aria-label="Random seed">🎲</button></div></div>`;
+    return `<div class="field"><div class="row">${label(f)}</div><div class="seed-row"><input id="seed" type="number" step="1" min="0" /><button id="dice" class="icon" type="button" title="Random seed" aria-label="Random seed">${DICE}</button></div></div>`;
   }
   if (f.kind === "choice") {
     const options = f.options.map(([value, text]) => `<option value="${value}">${text}</option>`).join("");

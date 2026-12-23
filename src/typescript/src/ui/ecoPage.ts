@@ -11,7 +11,8 @@ import type { ModePage } from "./ecoModes.ts";
 import { buildForm } from "./settingsForm.ts";
 import { initCard } from "./overlays.ts";
 import type { Card } from "./overlays.ts";
-import { initRunSession, renderRunControls } from "./runSession.ts";
+import { initRunSession, initLockedPeek, renderRunControls, showRunState } from "./runSession.ts";
+import { initDock, initPopovers } from "./dock.ts";
 import { LeaderPanel } from "./leaderPanel.ts";
 import { LineagePanel, lineageColor } from "./lineagePanel.ts";
 import { TraitPanel } from "./traitPanel.ts";
@@ -69,7 +70,7 @@ export interface EcoHandlers {
   onFollow(follow: boolean): void; // the Follow toggle
   onWorldView(): void; // the World view button; the page has already cleared the Follow toggle
   onShowRays(show: boolean): void;
-  onHighlight(founder: number | null): void; // the Lineages card picked a lineage to highlight in the world, or cleared it
+  onHighlight(founder: number | null): void; // the Families card picked a family to highlight in the world, or cleared it
   onConfigChange(config: EcoConfig): void; // idle edits of the settings form
 }
 
@@ -145,6 +146,7 @@ export function createEcoView(handlers: EcoHandlers, page: ModePage): EcoView {
   let phase: EcoPhase = "idle";
   let returnFocus: HTMLElement | null = null;
   let hasSelection = false;
+  let shownId = -1; // the creature on the Creature tab, to bring the tab up once per selection
 
   const settingsForm = buildForm($("settings"), page.form);
   const readEcoConfig = settingsForm.read;
@@ -179,10 +181,13 @@ export function createEcoView(handlers: EcoHandlers, page: ModePage): EcoView {
   };
   initTooltips($("tooltip"));
   const store = page.store;
-  initCard($("legendCard"), `${store}.legend`, mobile);
+  const dock = initDock(document.querySelector<HTMLElement>(".layout")!, `${store}.dock`);
+  initPopovers();
+  initLockedPeek();
+  initCard($("legendCard"), `${store}.legend`, true);
   initCard(selectedCard, `${store}.selected`, false);
-  const brainPanel = initCard(brainCard, `${store}.brain`, mobile);
-  initCard($("graphCard"), `${store}.graph`, mobile);
+  const brainPanel = initCard(brainCard, `${store}.brain`, false);
+  initCard($("graphCard"), `${store}.graph`, false);
   initCard($("lineageCard"), `${store}.lineage`, mobile);
   initCard($("traitCard"), `${store}.traits`, true);
   initCard($("leaderCard"), `${store}.leaders`, true);
@@ -201,9 +206,12 @@ export function createEcoView(handlers: EcoHandlers, page: ModePage): EcoView {
   };
 
   const setPhase = (p: EcoPhase): void => {
+    if (p === "idle") dock.show("setup");
+    else if (phase === "idle") dock.show("world");
     phase = p;
     const idle = p === "idle";
     renderRunControls({ start, pause, reset, settings: $<HTMLFieldSetElement>("settings"), form: setup }, p === "extinct" ? "running" : p, p !== "extinct");
+    showRunState(p);
     selectedCard.hidden = idle;
     brainCard.hidden = idle || !hasSelection;
     extinct.hidden = p !== "extinct";
@@ -242,8 +250,13 @@ export function createEcoView(handlers: EcoHandlers, page: ModePage): EcoView {
       selectedCard.hidden = phase === "idle";
       brainCard.hidden = phase === "idle" || !hasSelection;
       if (!sel) {
+        shownId = -1;
         view.setFollowing(false);
         return;
+      }
+      if (sel.id !== shownId) {
+        shownId = sel.id;
+        dock.show("creature");
       }
       const frac = Math.min(1, Math.max(0, sel.energy / sel.fullEnergy));
       $("selFill").style.width = `${frac * 100}%`;
@@ -315,7 +328,7 @@ export function createEcoView(handlers: EcoHandlers, page: ModePage): EcoView {
     settings.querySelector<HTMLElement>("input, select, button")?.focus({ preventScroll: true });
   };
   $("reseed").onclick = () => { setPhase("running"); handlers.onReseed(); beginScoring(); };
-  document.querySelector(".seg")!.addEventListener("change", () => handlers.onSpeed(speed()));
+  $("speedSeg").addEventListener("change", () => handlers.onSpeed(speed()));
   $<HTMLInputElement>("rays").addEventListener("change", () => handlers.onShowRays(view.showRays()));
   $("zoomIn").onclick = () => handlers.onZoom("in");
   $("zoomOut").onclick = () => handlers.onZoom("out");

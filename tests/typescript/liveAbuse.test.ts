@@ -1,8 +1,7 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error the web tsconfig finds no types for the server's ws
 import { WebSocket, WebSocketServer } from "../../server/node_modules/ws/wrapper.mjs";
@@ -11,12 +10,12 @@ import { dropReason } from "../../server/src/clients.ts";
 import type { ClientState } from "../../server/src/clients.ts";
 import { LIMITS } from "../../server/src/config.ts";
 import { LiveWorld } from "../../server/src/liveWorld.ts";
-import { smallConfig } from "./liveHelpers.ts";
+import { scratchDir, smallConfig } from "./liveHelpers.ts";
 import { StateStore } from "../../server/src/state.ts";
 import { loadFounders } from "../../server/src/founders.ts";
 import { wireName } from "../../src/typescript/src/live/add.ts";
 
-const tmp = (): string => mkdtempSync(join(tmpdir(), "evolve-abuse-"));
+const tmp = (): string => scratchDir("evolve-abuse-");
 
 describe("admin overrides", () => {
   it("merges a new change into the ones saved before a restart", async () => {
@@ -57,6 +56,46 @@ describe("admin overrides after a rollback", () => {
     await vi.waitFor(() => expect(replies.map((m) => m.t)).toEqual(["authed", "config"]));
     expect(JSON.parse(readFileSync(join(dir, "admin-overrides.json"), "utf8"))).toEqual({ "eco.someFutureSetting": 3, "eco.hueDrift": 10, "mutation.rate": 0.1 });
     ws.close();
+    admin.close();
+  });
+});
+
+describe("admin socket before auth", () => {
+  it("closes on any message that is not a JSON object, as it does for other malformed input, and answers none", async () => {
+    const world = new LiveWorld(smallConfig(), null);
+    const dir = tmp();
+    const admin = startAdmin("127.0.0.1", 62541, "tok", world, dir, dir, {}, { pause() {}, resume() {}, paused: () => false, saveNow: async () => "", listSaves: () => [], loadSave: async () => "", stop() {}, blankName: async () => 0, renameName: async () => 0, reset: async () => "" });
+    for (const text of ["null", "5", "true", '"auth"', "[1]"]) {
+      const ws = new WebSocket("ws://127.0.0.1:62541/");
+      const replies: string[] = [];
+      ws.on("message", (d: Buffer) => replies.push(d.toString()));
+      await new Promise((r) => ws.on("open", r));
+      const closed = new Promise<number>((r) => ws.on("close", (code: number) => r(code)));
+      ws.send(text);
+      expect(await closed).toBe(1006);
+      expect(replies).toEqual([]);
+    }
+    admin.close();
+  });
+
+  it("terminates a refused socket at once: a correct auth and a command sent after the refusal are not handled", async () => {
+    const world = new LiveWorld(smallConfig(), null);
+    const dir = tmp();
+    let paused = 0;
+    const admin = startAdmin("127.0.0.1", 62542, "tok", world, dir, dir, {}, { pause() { paused++; }, resume() {}, paused: () => false, saveNow: async () => "", listSaves: () => [], loadSave: async () => "", stop() {}, blankName: async () => 0, renameName: async () => 0, reset: async () => "" });
+    for (const first of [JSON.stringify({ t: "auth", token: "wrong" }), "null", "{bad"]) {
+      const ws = new WebSocket("ws://127.0.0.1:62542/");
+      const replies: string[] = [];
+      ws.on("message", (d: Buffer) => replies.push(d.toString()));
+      await new Promise((r) => ws.on("open", r));
+      const closed = new Promise<number>((r) => ws.on("close", (code: number) => r(code)));
+      ws.send(first);
+      ws.send(JSON.stringify({ t: "auth", token: "tok" }));
+      ws.send(JSON.stringify({ t: "pause" }));
+      await closed;
+      expect(paused).toBe(0); // first, so the old code is red on the command that ran, not only on the close code
+      expect(replies).toEqual([]);
+    }
     admin.close();
   });
 });

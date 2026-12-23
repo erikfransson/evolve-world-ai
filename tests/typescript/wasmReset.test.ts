@@ -1,14 +1,16 @@
-import { layerSizes, randomGenome } from "../../src/typescript/src/sim/brain.ts";
+import { randomGenome } from "../../src/typescript/src/sim/brain.ts";
 import { createRng } from "../../src/typescript/src/sim/rng.ts";
 import { dropSpareKernels, layoutConfig, randomLearner, runEpisode } from "../../src/typescript/src/sim/rl/env.ts";
 import { envById } from "../../src/typescript/src/sim/rl/envs.ts";
 import { WasmBrainBank } from "../../src/typescript/src/sim/wasm/brainKernel.ts";
 import { CROWD_BYTES, wasmAvailable } from "../../src/typescript/src/sim/wasm/loader.ts";
 import { ResidentStore } from "../../src/typescript/src/sim/wasm/resident.ts";
+import { WasmMembers } from "../../src/typescript/src/sim/wasm/membersKernel.ts";
 import { WasmCrowd } from "../../src/typescript/src/sim/wasm/crowdKernel.ts";
 import { Crowd } from "../../src/typescript/src/sim/crowd.ts";
 import { DEFAULT_ECO_CONFIG } from "../../src/typescript/src/sim/ecoConfig.ts";
 import { Ecosystem } from "../../src/typescript/src/sim/ecosystem.ts";
+import { expectFreshMemory, exportsOf, internalsOf } from "./wasmPools.ts";
 import { SenseKernels } from "../../src/typescript/src/sim/wasm/senseKernels.ts";
 
 const bytesOf = (bank: WasmBrainBank): Uint8Array => new Uint8Array(bank.memory.buffer);
@@ -25,23 +27,20 @@ describe.skipIf(!wasmAvailable())("kernel reset", () => {
     bank.reset();
     const used = bytesOf(bank);
     expect(used.byteLength).toBeGreaterThan(fresh.byteLength); // the memory stays grown
-    expect(used.subarray(0, fresh.byteLength)).toEqual(fresh);
-    expect(used.subarray(fresh.byteLength).every((b) => b === 0)).toBe(true);
+    expectFreshMemory(used, fresh);
     bank.set(0, sizes, randomGenome(sizes, rng)); // and takes a brain again
   });
 
-  it("a store hands out one crowd kernel instance for all owners of its memory, across reset", () => {
+  it("crowd and members kernels made on one store across reset share their instances", () => {
     const bank = WasmBrainBank.createSync()!;
     const store = new ResidentStore(bank);
-    let made = 0;
-    const make = () => { made++; return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))); };
-    const a = store.instanceOf(CROWD_BYTES, make);
+    const config = layoutConfig("ecosystem");
+    const crowd = WasmCrowd.create(store, new Crowd(config, 4))!;
+    const members = WasmMembers.create(store)!;
     bank.reset();
     store.reset();
-    expect(store.instanceOf(CROWD_BYTES, make)).toBe(a);
-    expect(made).toBe(1);
-    const config = layoutConfig("ecosystem");
-    expect(WasmCrowd.create(store, new Crowd(config, 4))).not.toBeNull();
+    expect(exportsOf(WasmCrowd.create(store, new Crowd(config, 4)))).toBe(exportsOf(crowd));
+    expect(exportsOf(WasmMembers.create(store))).toBe(exportsOf(members));
   });
 
   it("episodes A, B, A on reused kernels equal fresh kernels each time", () => {
@@ -58,44 +57,53 @@ describe.skipIf(!wasmAvailable())("kernel reset", () => {
     expect(reused[3]).toEqual(reused[0]);
   });
 
-  it("memory does not grow over many episodes", () => {
-    const e = envById("race")!;
-    const l = randomLearner(e, 3);
-    const total = () => (globalThis.gc?.(), process.memoryUsage().rss);
-    for (let i = 0; i < 50; i++) runEpisode(e, l, i);
-    const before = total();
-    for (let i = 0; i < 400; i++) runEpisode(e, l, 50 + (i % 50));
-    expect(total() - before).toBeLessThan(60e6);
-  });
-
   // A world of pop founders on width x width units, stepped so that slots, rows and regions grow, move and are released.
-  const world = (pop: number, width: number, seed: number) => {
+  const world = (pop: number, width: number, seed: number, births = false) => {
     const c = structuredClone(DEFAULT_ECO_CONFIG);
     const k = width / c.world.width;
     c.world.width *= k;
     c.world.height *= k;
     c.eco.initialPopulation = pop;
     c.seed = seed;
+    if (births) { // cheap births: low thresholds and short cooldowns, so a few hundred ticks bring some
+      c.eco.birthEnergyRange = [60, 80];
+      c.eco.birthCostRange = [10, 15];
+      c.eco.birthCooldownRange = [0.2, 0.5];
+    }
     return c;
   };
 
   it("kernels reset after a real world hold the bytes of fresh kernels, and zeros beyond", () => {
     const target = world(20, 500, 9);
-    const fresh = new Uint8Array(((SenseKernels.create(DEFAULT_ECO_CONFIG)!.reset(target)) as any).brains.memory.buffer).slice();
-    for (const [pop, width, ticks] of [[300, 1200, 80], [1500, 3000, 15], [3000, 5000, 6]] as const) {
+    const fresh = new Uint8Array(internalsOf(SenseKernels.create(DEFAULT_ECO_CONFIG)!.reset(target)).brains.memory.buffer).slice();
+    for (const [pop, width, ticks, births] of [[200, 800, 300, true], [300, 1200, 80, false], [1500, 3000, 15, false], [3000, 5000, 6, false]] as const) {
       const kernels = SenseKernels.create(DEFAULT_ECO_CONFIG)!;
-      const eco = new Ecosystem(world(pop, width, 7), null, { kernels });
+      const eco = new Ecosystem(world(pop, width, 7, births), null, { kernels });
       for (let t = 0; t < ticks; t++) eco.step();
+      if (births) expect(eco.speciesCounts[0]!.births).toBeGreaterThan(0);
       // Stale bytes in the last 16 bytes below the mark, which a real world leaves unwritten there, must be cleared too.
-      const high = (kernels as any).brains.arena.high as number;
-      const bytes = new Uint8Array((kernels as any).brains.memory.buffer);
+      const high = internalsOf(kernels).brains.arena.high;
+      const bytes = new Uint8Array(internalsOf(kernels).brains.memory.buffer);
       bytes[high - 1] = 0x5a;
       bytes[high - 16] = 0x5a;
       kernels.reset(target);
-      const used = new Uint8Array((kernels as any).brains.memory.buffer);
-      expect(used.byteLength).toBeGreaterThanOrEqual(fresh.byteLength);
-      expect(used.subarray(0, fresh.byteLength)).toEqual(fresh);
-      expect(used.subarray(fresh.byteLength).every((b) => b === 0)).toBe(true);
+      const used = new Uint8Array(internalsOf(kernels).brains.memory.buffer);
+      expectFreshMemory(used, fresh);
     }
   }, 120000); // about 3 s of CPU; the wall time is larger on a loaded machine
+
+  it("kernel memory and the arena mark stay put over many worlds on one set of kernels", () => {
+    const kernels = SenseKernels.create(DEFAULT_ECO_CONFIG)!;
+    const brains = () => internalsOf(kernels).brains;
+    const play = () => { // the same small world each time, so a leak shows as growth
+      const eco = new Ecosystem(world(60, 500, 7), null, { kernels });
+      for (let t = 0; t < 5; t++) eco.step();
+    };
+    for (let i = 0; i < 5; i++) play();
+    const pages = brains().memory.buffer.byteLength as number;
+    const high = brains().arena.high as number;
+    for (let i = 0; i < 100; i++) play();
+    expect(brains().memory.buffer.byteLength).toBe(pages);
+    expect(brains().arena.high).toBe(high);
+  }, 120000);
 });
