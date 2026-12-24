@@ -1,5 +1,5 @@
 /* The homepage around the design: the site's header stays at the top while the page scrolls under it. */
-:root { --home-bar: 4.25rem; } /* the header's height: a design keeps its own content below it */
+:root { --home-bar: 4.25rem; } /* the header's height: the page keeps its content below it */
 html { scroll-padding-top: var(--home-bar); }
 /* larger and brighter than on the world pages, and never see-through: it is the page's menu */
 .home-top { position: fixed; z-index: 10; inset: 0 0 auto; min-height: var(--home-bar); padding: 0 1.5rem; border-bottom-color: color-mix(in srgb, var(--accent) 38%, var(--border)); background: var(--bg); box-shadow: 0 6px 24px rgb(0 0 0 / 0.45); }
@@ -20,7 +20,7 @@ html { scroll-padding-top: var(--home-bar); }
 }
 @media (max-width: 350px) { .home-top .worlds a { padding: 0 0.2rem; } }
 
-/* index.html's plain page: for visitors without scripts and when no design could be loaded */
+/* index.html's plain page: for visitors without scripts and when the page could not start */
 @media (scripting: enabled) { .home-plain:not(.show) { display: none; } }
 #home:not(:empty) + .home-plain:not(.show) { display: none; } /* browsers that do not know the line above */
 .home-plain { max-width: 40rem; margin: 0 auto; padding: calc(var(--home-bar) + 1rem) 16px 3rem; font-size: 1rem; line-height: 1.5; }

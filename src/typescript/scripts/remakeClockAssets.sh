@@ -1,7 +1,7 @@
 #!/bin/sh
 # Remakes everything that depends on the content of src/sim/maps/clock.ts: the prebuilt map file, the test pins
-# (tests/typescript/clockPins.json), the ground pictures with their hashes (src/live/maps/clock-*) and the landing card's map
-# (src/ui/landing/live-map.webp, liveMapGrid.ts). Needs Chrome.
+# (tests/typescript/clockPins.json), the ground pictures with their hashes (src/live/maps/clock-*) and the share image's map
+# (scripts/landing/live-map.webp, liveMapGrid.ts). Needs Chrome.
 # Run from anywhere: src/typescript/scripts/remakeClockAssets.sh
 set -e
 cd "$(dirname "$0")/.."

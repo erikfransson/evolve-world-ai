@@ -1,4 +1,4 @@
-// Renders the Live map's picture and grid for the landing Live World card (src/ui/landing/live-map.webp, liveMapGrid.ts). scripts/landing/buildLandingMap.ts
+// Renders the Live map's picture and grid for the share image (live-map.webp, liveMapGrid.ts). buildLandingMap.ts
 // opens this page in headless Chrome (?map=<name>, default the Live map) and saves window.__out.
 import { mapTerrain } from "../../src/sim/terrain.ts";
 import { mapSpec } from "../../src/sim/maps/index.ts";
